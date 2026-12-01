@@ -156,13 +156,12 @@ func InboundBuilder(config *Config, nodeInfo *api.NodeInfo, tag string) (*core.I
 		}
 		streamSetting.TCPSettings = tcpSetting
 	case "websocket":
-		headers := make(map[string]string)
-		headers["Host"] = nodeInfo.Host
+		// Preserve legacy inbound behavior: accept CDN/client Host variations.
+		// New cores also promote Headers["Host"] to the Host validation field,
+		// so neither form may be populated here. Path and UUID checks remain.
 		wsSettings := &conf.WebSocketConfig{
 			AcceptProxyProtocol: config.EnableProxyProtocol,
-			Host:                nodeInfo.Host,
 			Path:                nodeInfo.Path,
-			Headers:             headers,
 		}
 		streamSetting.WSSettings = wsSettings
 	case "grpc":

@@ -78,7 +78,7 @@ func wsEcho(port int, secure bool, roots *x509.CertPool, targetPort int, id stri
 		scheme = "wss"
 	}
 	dialer := websocket.Dialer{HandshakeTimeout: time.Second, TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "node.example", MinVersion: tls.VersionTLS12}}
-	conn, _, err := dialer.Dial(fmt.Sprintf("%s://127.0.0.1:%d/api/v1", scheme, port), http.Header{"Host": []string{"node.example."}})
+	conn, _, err := dialer.Dial(fmt.Sprintf("%s://127.0.0.1:%d/api/v1", scheme, port), http.Header{"Host": []string{"legacy-client.example.net"}})
 	if err != nil {
 		return err
 	}
@@ -180,6 +180,22 @@ func TestWSDualEntryLifecycle(t *testing.T) {
 		port := plainPort
 		if secure {
 			port = tlsPort
+		}
+		// A different Host is accepted, but the configured path is still required.
+		scheme := "ws"
+		if secure {
+			scheme = "wss"
+		}
+		dialer := websocket.Dialer{HandshakeTimeout: time.Second, TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "node.example", MinVersion: tls.VersionTLS12}}
+		bad, response, err := dialer.Dial(fmt.Sprintf("%s://127.0.0.1:%d/wrong-path", scheme, port), http.Header{"Host": []string{"legacy-client.example.net"}})
+		if bad != nil {
+			bad.Close()
+		}
+		if response != nil && response.Body != nil {
+			response.Body.Close()
+		}
+		if err == nil || response == nil || response.StatusCode != http.StatusNotFound {
+			t.Fatalf("wrong path must be rejected, secure=%v: response=%v, err=%v", secure, response, err)
 		}
 		if err := wsEcho(port, secure, roots, targetPort, id); err != nil {
 			t.Fatalf("initial secure=%v: %v", secure, err)

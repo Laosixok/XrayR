@@ -40,6 +40,8 @@ A Xray backend framework that can easily support many panels.
 
 支持用户同步、流量上报、在线 IP 限制、用户限速、审计规则和证书配置。
 同一 VLESS 节点的 WS/WSS 双入口共用用户及流量统计。
+WS/WSS 源站入站不强制校验 HTTP Host，以兼容旧版节点；仍校验 WS 路径和用户 UUID。
+Cloudflare 等 CDN 的域名路由与客户端 TLS SNI、证书要求仍需正确配置。
 面板接口保持兼容，原 XrayR 0.9.0 后端无需一起升级。
 其他面板保留原有适配能力；新协议目前以 SSPanel-Metron 对接为准。
 

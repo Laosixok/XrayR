@@ -8,7 +8,6 @@ config_dir="/etc/XrayR"
 unit_dir="/etc/systemd/system"
 bin_link="/usr/local/bin/XrayR"
 legacy_bin_dir="/usr/bin"
-backup_dir=""
 version="latest"
 template="default"
 restart_running=1
@@ -21,7 +20,8 @@ usage() {
     cat <<'HELP'
 用法：bash install.sh [--version 1.0.1] [--template default|ws-tls|protocols] [--no-restart]
 默认下载本仓库最新 Release；重复运行用于升级。
-现有配置、证书保留；旧服务的 -config 参数自动兼容为 --config。首次安装不自动启动。
+现有配置、证书保留；旧服务的 -config 参数自动兼容为 --config。首次安装设置开机自启，但不立即启动。
+升级不创建备份，不自动回退。
 --menu-only 只安装或修复管理菜单，不重新下载主程序。
 --template 只决定首次创建的配置模板；不会替换现有 config.yml。
 --no-restart 升级后不重启已运行的服务。
@@ -96,7 +96,7 @@ ensure_dependencies() {
 
 check_install_space() {
     local target="$install_dir" temporary="${TMPDIR:-/tmp}" target_free temp_free target_device temp_device
-    local binary_kb=0 config_kb=0 target_need temp_need=262144
+    local target_need=262144 temp_need=262144
     while [[ ! -d "$target" ]]; do target=$(dirname "$target"); done
     [[ -d "$temporary" ]] || fail '临时目录不存在，请检查 TMPDIR'
     target_free=$(df -Pk "$target" | awk 'END {print $4}')
@@ -104,13 +104,9 @@ check_install_space() {
     target_device=$(df -Pk "$target" | awk 'END {print $1}')
     temp_device=$(df -Pk "$temporary" | awk 'END {print $1}')
     [[ "$target_free" =~ ^[0-9]+$ && "$temp_free" =~ ^[0-9]+$ ]] || fail '无法确定磁盘可用空间'
-    [[ ! -f "$install_dir/XrayR" ]] || binary_kb=$(du -sk "$install_dir/XrayR" | awk '{print $1}')
-    [[ ! -d "$config_dir" ]] || config_kb=$(du -sk "$config_dir" | awk '{print $1}')
-    [[ "$binary_kb" =~ ^[0-9]+$ && "$config_kb" =~ ^[0-9]+$ ]] || fail '无法估算升级备份空间'
-    target_need=$((262144 + 2 * binary_kb + config_kb))
     if [[ "$target_device" == "$temp_device" ]]; then
         target_need=$((target_need + temp_need))
-        [[ "$target_free" -ge "$target_need" ]] || fail "磁盘空间不足：下载、解压和备份预计至少需要 $((target_need / 1024 + 1)) MB，可用 $((target_free / 1024)) MB。请清理空间后重试；未替换现有程序。"
+        [[ "$target_free" -ge "$target_need" ]] || fail "磁盘空间不足：下载、解压和安装预计至少需要 $((target_need / 1024 + 1)) MB，可用 $((target_free / 1024)) MB。请清理空间后重试；未替换现有程序。"
     else
         [[ "$temp_free" -ge "$temp_need" ]] || fail '临时目录可用空间不足 256 MB，请清理或设置 TMPDIR'
         [[ "$target_free" -ge "$target_need" ]] || fail "安装目录空间不足，至少需要 $((target_need / 1024 + 1)) MB；未替换现有程序。"
@@ -138,7 +134,7 @@ verify_archive() {
 }
 
 install_release() {
-    local was_running=0 file candidate had_binary=0
+    local was_running=0 file candidate first_install=1
     check_install_space
     work_dir=$(mktemp -d)
     trap '[[ -z "$work_dir" ]] || rm -rf -- "$work_dir"' EXIT
@@ -162,19 +158,10 @@ install_release() {
         curl -fsSL --retry 3 "https://raw.githubusercontent.com/$repo/master/release/config/$candidate" -o "$work_dir/unpacked/$candidate"
     fi
     [[ -e "$config_dir/config.yml" || -f "$work_dir/unpacked/$candidate" ]] || fail '发行包缺少所选配置模板'
+    if [[ -e "$install_dir/XrayR" || -e "$unit_dir/XrayR.service" ]]; then first_install=0; fi
     if systemctl is-active --quiet XrayR.service; then was_running=1; fi
     install -d -m 0755 "$install_dir" "$unit_dir" "$(dirname "$bin_link")"
     install -d -m 0700 "$config_dir"
-    if [[ -f "$install_dir/XrayR" ]]; then
-        backup_dir=$(mktemp -d "$install_dir/upgrade-backup.XXXXXXXX")
-        chmod 0700 "$backup_dir"
-        cp -a "$install_dir/XrayR" "$backup_dir/XrayR"
-        [[ ! -d "$config_dir" ]] || cp -a "$config_dir" "$backup_dir/config"
-        [[ ! -f "$unit_dir/XrayR.service" ]] || cp -a "$unit_dir/XrayR.service" "$backup_dir/XrayR.service"
-        info "升级备份（含配置和证书，仅保存在本机）：$backup_dir"
-        had_binary=1
-        install -m 0755 "$install_dir/XrayR" "$install_dir/XrayR.previous"
-    fi
     install -m 0755 "$work_dir/unpacked/XrayR" "$install_dir/XrayR.new"
     mv -f "$install_dir/XrayR.new" "$install_dir/XrayR"
     if [[ ! -e "$config_dir/config.yml" ]]; then
@@ -209,29 +196,24 @@ UNIT
     fi
     # Legacy fwcloud units use -config; Cobra expects --config in 1.0.0.
     if [[ -f "$unit_dir/XrayR.service" ]] && sed -n '/^ExecStart=.* -config[ =]/p' "$unit_dir/XrayR.service" | read -r _; then
-        cp -p "$unit_dir/XrayR.service" "$work_dir/XrayR.service.original"
         sed '/^ExecStart=/s/ -config\([ =]\)/ --config\1/g' "$unit_dir/XrayR.service" > "$work_dir/XrayR.service"
         cat "$work_dir/XrayR.service" > "$unit_dir/XrayR.service"
         info '已兼容旧服务启动参数：-config → --config。'
     fi
     systemctl daemon-reload
+    if [[ "$first_install" == 1 ]]; then
+        systemctl enable XrayR.service
+        info '已设置 XrayR 开机自启；填写配置后再手动启动。'
+    fi
     if [[ "$was_running" == 1 && "$restart_running" == 1 ]]; then
         if ! systemctl restart XrayR.service || ! wait_service; then
-            if [[ "$had_binary" == 1 ]]; then
-                mv -f "$install_dir/XrayR.previous" "$install_dir/XrayR"
-                if [[ -f "$work_dir/XrayR.service.original" ]]; then
-                    cat "$work_dir/XrayR.service.original" > "$unit_dir/XrayR.service"
-                    systemctl daemon-reload
-                fi
-                systemctl restart XrayR.service || true
-            fi
-            fail '新版本重启失败，已尝试恢复旧程序；请检查 journalctl -u XrayR'
+            fail '新版本启动检查失败；未备份或自动回退，请检查 journalctl -u XrayR'
         fi
     fi
     install_manager
     info "XrayR $version 安装完成；现有配置和证书保持不变。"
     info "首次安装请编辑 $config_dir/config.yml，填写面板信息和证书，再运行："
-    info 'systemctl enable --now XrayR.service'
+    info 'systemctl start XrayR.service'
     info '查看日志：journalctl -u XrayR.service -f'
 }
 
@@ -260,7 +242,6 @@ install_manager() {
         path="$legacy_bin_dir/$name"
         if [[ -L "$path" && ( "$(readlink "$path")" == "$legacy_bin_dir/XrayR" || "$(readlink "$path")" == "$install_dir/manager.sh" ) ]] ||
            { [[ -f "$path" ]] && grep -q 'XrayR' "$path"; }; then
-            if [[ -n "$backup_dir" ]]; then cp -a "$path" "$backup_dir/legacy-$name"; fi
             ln -sfn "$install_dir/manager.sh" "$path"
         fi
     done

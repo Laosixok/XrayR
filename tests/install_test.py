@@ -42,6 +42,8 @@ install_release
     assert (root / 'links/XrayR').resolve() == (root / 'bin/manager.sh').resolve()
     assert config.exists(), (first.stdout, first.stderr, list(root.rglob("*")))
     assert config.read_text() == 'template: protocols\n'
+    assert (root / 'service-calls').read_text().count('enable XrayR.service') == 1
+    assert 'start XrayR.service' not in (root / 'service-calls').read_text()
     config.write_text('existing: keep\n')
     unit = root / 'units/XrayR.service'
     unit.write_text('existing unit\n')
@@ -50,6 +52,7 @@ install_release
     assert config.read_text() == 'existing: keep\n'
     assert unit.read_text() == 'existing unit\n'
     assert 'restart' not in (root / 'service-calls').read_text()
+    assert (root / 'service-calls').read_text().count('enable XrayR.service') == 1
     (root / 'bin/XrayR').write_text('previous program\n')
     # A fwcloud 0.9.0 installation: preserve all local configuration while
     # migrating the one incompatible CLI flag and both old manager paths.
@@ -72,21 +75,20 @@ install_release
     assert (root / 'config/route.json').read_text() == '{"rules": []}\n'
     assert (legacy / 'XrayR').resolve() == (root / 'bin/manager.sh').resolve()
     assert (legacy / 'xrayr').resolve() == (root / 'bin/manager.sh').resolve()
-    backups = list((root / 'bin').glob('upgrade-backup.*'))
-    assert any((p / 'XrayR.service').read_text() == old_unit for p in backups if (p / 'XrayR.service').exists())
-    assert all(p.stat().st_mode & 0o077 == 0 for p in backups)
-    # A delayed exit after systemctl restart succeeds must also roll back.
+    assert not list((root / 'bin').glob('upgrade-backup.*'))
+    assert not (root / 'bin/XrayR.previous').exists()
+    # A delayed exit after systemctl restart succeeds must fail without creating a backup or rolling back.
     unit.write_text(old_unit)
     (root / 'bin/XrayR').write_text('previous program\n')
     delayed = harness.replace('if [[ "$1" == is-active ]]; then return 1; fi;', 'if [[ "$1" == is-active ]]; then [[ ! -e "$fixture/started" ]]; return; fi; if [[ "$1" == restart ]]; then touch "$fixture/started"; fi;')
     failed = subprocess.run(['bash', '-c', delayed, 'test', str(script), str(root)], capture_output=True, text=True)
     assert failed.returncode != 0
-    assert (root / 'bin/XrayR').read_text() == 'previous program\n'
-    assert unit.read_text() == old_unit
+    assert 'XrayR 1.0.0' in (root / 'bin/XrayR').read_text()
+    assert unit.read_text() == old_unit.replace(' -config ', ' --config ')
     rollback_harness = harness.replace('if [[ "$1" == is-active ]]; then return 1; fi;', 'if [[ "$1" == is-active ]]; then return 0; fi; if [[ "$1" == restart && ! -e "$fixture/restart-failed" ]]; then touch "$fixture/restart-failed"; return 1; fi;')
     rollback = subprocess.run(['bash', '-c', rollback_harness, 'test', str(script), str(root)], capture_output=True, text=True)
     assert rollback.returncode != 0
-    assert (root / 'bin/XrayR').read_text() == 'previous program\n'
+    assert 'XrayR 1.0.0' in (root / 'bin/XrayR').read_text()
     (root / 'SHA256SUMS').write_text('0' * 64 + '  ' + archive.name + '\n')
     before = (root / 'bin/XrayR').read_bytes()
     rejected = run()
@@ -94,7 +96,7 @@ install_release
     assert (root / 'bin/XrayR').read_bytes() == before
     one_line = subprocess.run(['bash', '-c', 'bash <(cat "$1") --help', 'test', str(script)], capture_output=True, text=True)
     assert one_line.returncode == 0 and '--version 1.0.1' in one_line.stdout
-print('Installer checks passed: one-line invocation, legacy upgrade, local backup, config/cert preservation, service migration, rollback and checksum rejection.')
+print('Installer checks passed: one-line invocation, legacy upgrade, first-install enablement, config/cert preservation, no upgrade backups, failure reporting and checksum rejection.')
 
 # Dependency setup is fully mocked: no package manager is actually executed.
 with tempfile.TemporaryDirectory(prefix='xrayr-preflight-test-') as temp:

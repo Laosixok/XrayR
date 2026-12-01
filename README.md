@@ -49,11 +49,13 @@ Cloudflare 等 CDN 的域名路由与客户端 TLS SNI、证书要求仍需正�
 
 ### 一键安装或升级（Linux amd64 / systemd）
 
-先安装 `curl`、`unzip`、`ca-certificates` 和 `coreutils`，使用 root 执行：
+使用 root 执行（脚本自动通过 apt-get/dnf/yum 补齐缺失的基础依赖）：
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/Laosixok/XrayR/master/install.sh) --version 1.0.1
 ```
+
+命令中的 `curl` 需要预先可用；其余基础依赖由脚本检查并补齐，不升级系统内核或替换 systemd。下载前会估算解压与备份所需空间，空间不足会停止，不自动删除日志或备份。
 
 省略 `--version` 时安装本仓库最新 Release。首次安装默认使用 Shadowsocks + VLESS WS/WSS 双节点模板（TLS 第二入口为 8443）；
 只安装 VLESS 可添加 `--template ws-tls`；AnyTLS / Hysteria2 可添加 `--template protocols`。旧发行包缺少新版默认模板时，脚本会从本仓库下载公共默认模板。脚本校验程序包 SHA256，不覆盖现有配置、

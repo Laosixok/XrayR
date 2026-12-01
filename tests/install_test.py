@@ -25,6 +25,7 @@ unit_dir="$fixture/units"
 bin_link="$fixture/links/XrayR"
 legacy_bin_dir="$fixture/legacy-bin"
 sleep() { :; }
+check_install_space() { :; }
 version=1.0.0
 asset=XrayR-linux-amd64.zip
 template=protocols
@@ -94,3 +95,45 @@ install_release
     one_line = subprocess.run(['bash', '-c', 'bash <(cat "$1") --help', 'test', str(script)], capture_output=True, text=True)
     assert one_line.returncode == 0 and '--version 1.0.1' in one_line.stdout
 print('Installer checks passed: one-line invocation, legacy upgrade, local backup, config/cert preservation, service migration, rollback and checksum rejection.')
+
+# Dependency setup is fully mocked: no package manager is actually executed.
+with tempfile.TemporaryDirectory(prefix='xrayr-preflight-test-') as temp:
+    setup = r'''source "$1"
+fixture="$2"
+manager="$3"
+has_ca_bundle() { return 0; }
+command() {
+    if [[ "$1" == -v ]]; then
+        case "$2" in
+            unzip) [[ -f "$fixture/installed" ]]; return ;;
+            apt-get|dnf|yum) [[ "$2" == "$manager" ]]; return ;;
+        esac
+        return 0
+    fi
+    builtin command "$@"
+}
+apt-get() { echo "apt-get $*" >> "$fixture/packages"; [[ "$1" != install ]] || touch "$fixture/installed"; }
+dnf() { echo "dnf $*" >> "$fixture/packages"; touch "$fixture/installed"; }
+yum() { echo "yum $*" >> "$fixture/packages"; touch "$fixture/installed"; }
+ensure_dependencies
+'''
+    fixture = pathlib.Path(temp)
+    for manager in ['apt-get', 'dnf', 'yum']:
+        (fixture / 'installed').unlink(missing_ok=True)
+        result = subprocess.run(['bash', '-c', setup, 'test', str(script), temp, manager], text=True, capture_output=True)
+        assert result.returncode == 0, result.stderr
+        assert 'unzip' in (fixture / 'packages').read_text()
+    # Existing dependencies should not invoke any package manager.
+    (fixture / 'packages').unlink()
+    result = subprocess.run(['bash', '-c', setup, 'test', str(script), temp, 'apt-get'], text=True, capture_output=True)
+    assert result.returncode == 0 and not (fixture / 'packages').exists()
+    low_space = r'''source "$1"
+install_dir="$2/install"
+config_dir="$2/config"
+TMPDIR="$2"
+df() { printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/test 1000000 900000 100000 90%% /\n'; }
+check_install_space
+'''
+    result = subprocess.run(['bash', '-c', low_space, 'test', str(script), temp], text=True, capture_output=True)
+    assert result.returncode != 0 and '磁盘空间不足' in result.stderr
+print('Preflight checks passed: apt/dnf/yum dependency setup, no-op when ready, low-space refusal.')

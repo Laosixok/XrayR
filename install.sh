@@ -50,11 +50,71 @@ require_host() {
         x86_64|amd64) asset="XrayR-linux-amd64.zip" ;;
         *) fail '当前发行版仅提供 Linux amd64 程序；其他架构请从源码构建' ;;
     esac
-    local cmd
-    for cmd in curl unzip sha256sum awk install mktemp systemctl sed cp; do
-        command -v "$cmd" >/dev/null 2>&1 || fail "缺少 $cmd，请先安装 curl、unzip、ca-certificates、coreutils 和 systemd"
-    done
+    command -v systemctl >/dev/null 2>&1 || fail '需要已运行 systemd 的主机；容器请使用 Docker 部署方式'
     systemctl --version >/dev/null || fail 'systemd 不可用；容器请使用 Docker 部署方式'
+    ensure_dependencies
+}
+
+has_ca_bundle() {
+    [[ -s /etc/ssl/certs/ca-certificates.crt || -s /etc/pki/tls/certs/ca-bundle.crt ]]
+}
+
+ensure_dependencies() {
+    local cmd package need_cert=1
+    local packages=()
+    for cmd in curl unzip sha256sum awk install mktemp sed cp df du; do
+        if ! command -v "$cmd" >/dev/null 2>&1; then
+            case "$cmd" in
+                curl|unzip) package="$cmd" ;;
+                awk) package=gawk ;;
+                sed) package=sed ;;
+                *) package=coreutils ;;
+            esac
+            if [[ " ${packages[*]-} " != *" $package "* ]]; then packages+=("$package"); fi
+        fi
+    done
+    if has_ca_bundle; then need_cert=0; fi
+    [[ "$need_cert" == 0 ]] || packages+=(ca-certificates)
+    if [[ -n "${packages[*]-}" ]]; then
+        info "自动安装基础依赖：${packages[*]}"
+        if command -v apt-get >/dev/null 2>&1; then
+            apt-get update || fail '软件源更新失败，请检查网络和磁盘空间'
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${packages[@]}" || fail '依赖安装失败，请检查软件源、磁盘空间或包管理器锁'
+        elif command -v dnf >/dev/null 2>&1; then
+            dnf install -y "${packages[@]}" || fail '依赖安装失败，请检查软件源或磁盘空间'
+        elif command -v yum >/dev/null 2>&1; then
+            yum install -y "${packages[@]}" || fail '依赖安装失败，请检查软件源或磁盘空间'
+        else
+            fail "未找到支持的包管理器（apt-get/dnf/yum），请手动安装：${packages[*]}"
+        fi
+    fi
+    for cmd in curl unzip sha256sum awk install mktemp sed cp df du; do
+        command -v "$cmd" >/dev/null 2>&1 || fail "安装依赖后仍缺少 $cmd"
+    done
+    has_ca_bundle || fail '未找到系统 CA 证书包，请检查 ca-certificates 安装'
+}
+
+check_install_space() {
+    local target="$install_dir" temporary="${TMPDIR:-/tmp}" target_free temp_free target_device temp_device
+    local binary_kb=0 config_kb=0 target_need temp_need=262144
+    while [[ ! -d "$target" ]]; do target=$(dirname "$target"); done
+    [[ -d "$temporary" ]] || fail '临时目录不存在，请检查 TMPDIR'
+    target_free=$(df -Pk "$target" | awk 'END {print $4}')
+    temp_free=$(df -Pk "$temporary" | awk 'END {print $4}')
+    target_device=$(df -Pk "$target" | awk 'END {print $1}')
+    temp_device=$(df -Pk "$temporary" | awk 'END {print $1}')
+    [[ "$target_free" =~ ^[0-9]+$ && "$temp_free" =~ ^[0-9]+$ ]] || fail '无法确定磁盘可用空间'
+    [[ ! -f "$install_dir/XrayR" ]] || binary_kb=$(du -sk "$install_dir/XrayR" | awk '{print $1}')
+    [[ ! -d "$config_dir" ]] || config_kb=$(du -sk "$config_dir" | awk '{print $1}')
+    [[ "$binary_kb" =~ ^[0-9]+$ && "$config_kb" =~ ^[0-9]+$ ]] || fail '无法估算升级备份空间'
+    target_need=$((262144 + 2 * binary_kb + config_kb))
+    if [[ "$target_device" == "$temp_device" ]]; then
+        target_need=$((target_need + temp_need))
+        [[ "$target_free" -ge "$target_need" ]] || fail "磁盘空间不足：下载、解压和备份预计至少需要 $((target_need / 1024 + 1)) MB，可用 $((target_free / 1024)) MB。请清理空间后重试；未替换现有程序。"
+    else
+        [[ "$temp_free" -ge "$temp_need" ]] || fail '临时目录可用空间不足 256 MB，请清理或设置 TMPDIR'
+        [[ "$target_free" -ge "$target_need" ]] || fail "安装目录空间不足，至少需要 $((target_need / 1024 + 1)) MB；未替换现有程序。"
+    fi
 }
 
 resolve_version() {
@@ -79,6 +139,7 @@ verify_archive() {
 
 install_release() {
     local was_running=0 file candidate had_binary=0
+    check_install_space
     work_dir=$(mktemp -d)
     trap '[[ -z "$work_dir" ]] || rm -rf -- "$work_dir"' EXIT
     local base="https://github.com/$repo/releases/download/$version"
@@ -88,7 +149,7 @@ install_release() {
     verify_archive
     download_manager
     mkdir "$work_dir/unpacked"
-    unzip -q "$work_dir/$asset" -d "$work_dir/unpacked"
+    unzip -oq "$work_dir/$asset" -d "$work_dir/unpacked" </dev/null || fail '解压失败，请检查磁盘空间；未替换现有程序'
     [[ -f "$work_dir/unpacked/XrayR" && ! -L "$work_dir/unpacked/XrayR" ]] || fail '发行包缺少常规程序文件'
     chmod 0755 "$work_dir/unpacked/XrayR"
     "$work_dir/unpacked/XrayR" version || fail '新程序无法运行，未修改现有安装'

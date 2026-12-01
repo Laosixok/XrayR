@@ -1,4 +1,4 @@
-# XrayR 1.0.0 protocol runtime sources
+# XrayR 1.0.1 protocol runtime sources
 
 The SSPanel-Metron adapter uses the AnyTLS and Hysteria2 services from
 [Mtoly/XrayRP](https://github.com/Mtoly/XrayRP/tree/4a54ac6e91242952dbc7156c0f6e748301952c42),

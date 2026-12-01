@@ -74,10 +74,10 @@ docker compose logs --tail=100
 ## 不使用 Compose
 
 ```bash
-docker build -t xrayr-local:1.0.0 .
+docker build -t xrayr-local:1.0.1 .
 docker run -d --name xrayr --restart unless-stopped --network host \
   --mount type=bind,source=/opt/xrayr/config,target=/etc/XrayR \
-  xrayr-local:1.0.0
+  xrayr-local:1.0.1
 ```
 
 默认教程面向 Linux。Docker Desktop 的 host 网络支持条件不同，请按 Docker 官方说明配置。

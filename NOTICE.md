@@ -1,4 +1,4 @@
-# XrayR 1.0.0 维护与来源声明
+# XrayR 1.0.1 维护与来源声明
 
 本仓库为个人维护的 XrayR 分支，面向 SSPanel-Metron 对接与自用。
 

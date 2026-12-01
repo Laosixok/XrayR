@@ -1,8 +1,8 @@
 # XrayR
 
-当前维护版本：**1.0.0**。支持 SSPanel-Metron 对接、VLESS WS/WSS 双入口、AnyTLS 和 Hysteria2。
+当前维护版本：**1.0.1**。支持 SSPanel-Metron 对接、VLESS WS/WSS 双入口、AnyTLS 和 Hysteria2。
 
-[下载程序](https://github.com/Laosixok/XrayR/releases/tag/1.0.0) · [SSPanel-Metron 配置说明](docs/SSPanel-Metron.md) · [维护与来源声明](NOTICE.md)
+[下载程序](https://github.com/Laosixok/XrayR/releases/tag/1.0.1) · [SSPanel-Metron 配置说明](docs/SSPanel-Metron.md) · [维护与来源声明](NOTICE.md)
 
 [![](https://img.shields.io/badge/TgChat-@XrayR讨论-blue.svg)](https://t.me/XrayR_project)
 [![](https://img.shields.io/badge/Channel-@XrayR通知-blue.svg)](https://t.me/XrayR_channel)
@@ -26,7 +26,7 @@ A Xray backend framework that can easily support many panels.
 
 ## 免责声明
 
-本仓库是个人维护的 XrayR 分支，当前版本为 1.0.0，用于学习与自用。项目继承原 XrayR，并固定复用 XrayRP 的 AnyTLS、Hysteria2 运行时；不代表原项目或相关依赖的官方发行。软件按原有许可证及依赖许可证提供，不承诺可用性或适用性。来源及许可证说明见 [NOTICE.md](NOTICE.md) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+本仓库是个人维护的 XrayR 分支，当前版本为 1.0.1，用于学习与自用。项目继承原 XrayR，并固定复用 XrayRP 的 AnyTLS、Hysteria2 运行时；不代表原项目或相关依赖的官方发行。软件按原有许可证及依赖许可证提供，不承诺可用性或适用性。来源及许可证说明见 [NOTICE.md](NOTICE.md) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ## 功能与协议
 
@@ -52,7 +52,7 @@ Cloudflare 等 CDN 的域名路由与客户端 TLS SNI、证书要求仍需正�
 先安装 `curl`、`unzip`、`ca-certificates` 和 `coreutils`，使用 root 执行：
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/Laosixok/XrayR/master/install.sh) --version 1.0.0
+bash <(curl -fsSL https://raw.githubusercontent.com/Laosixok/XrayR/master/install.sh) --version 1.0.1
 ```
 
 省略 `--version` 时安装本仓库最新 Release。首次安装默认使用 Shadowsocks + VLESS WS/WSS 双节点模板（TLS 第二入口为 8443）；
@@ -94,7 +94,7 @@ sudo bash install.sh --menu-only
 sudo xrayr
 ```
 
-常用命令：`xrayr restart`、`xrayr log`、`xrayr update 1.0.0`、`xrayr update-shell`。
+常用命令：`xrayr restart`、`xrayr log`、`xrayr update 1.0.1`、`xrayr update-shell`。
 管理菜单沿用原版 0–15 项编号和流程，包括 BBR 工具、配置生成及放行端口。
 确认操作支持 `yes/no`、`y/n`（大小写均可）；卸载会同时删除配置和证书，生成配置前会备份。
 BBR 与放行所有端口仅在选择对应菜单并确认后执行。

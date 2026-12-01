@@ -92,5 +92,5 @@ install_release
     assert rejected.returncode != 0
     assert (root / 'bin/XrayR').read_bytes() == before
     one_line = subprocess.run(['bash', '-c', 'bash <(cat "$1") --help', 'test', str(script)], capture_output=True, text=True)
-    assert one_line.returncode == 0 and '--version 1.0.0' in one_line.stdout
+    assert one_line.returncode == 0 and '--version 1.0.1' in one_line.stdout
 print('Installer checks passed: one-line invocation, legacy upgrade, local backup, config/cert preservation, service migration, rollback and checksum rejection.')

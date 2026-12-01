@@ -19,7 +19,7 @@ fail() { printf '错误：%s\n' "$*" >&2; exit 1; }
 info() { printf '%s\n' "$*"; }
 usage() {
     cat <<'HELP'
-用法：bash install.sh [--version 1.0.0] [--template default|ws-tls|protocols] [--no-restart]
+用法：bash install.sh [--version 1.0.1] [--template default|ws-tls|protocols] [--no-restart]
 默认下载本仓库最新 Release；重复运行用于升级。
 现有配置、证书保留；旧服务的 -config 参数自动兼容为 --config。首次安装不自动启动。
 --menu-only 只安装或修复管理菜单，不重新下载主程序。

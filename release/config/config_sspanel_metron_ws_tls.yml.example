@@ -16,6 +16,7 @@ Nodes:
       SendIP: 0.0.0.0
       UpdatePeriodic: 60
       WSAdditionalTLSPort: 443 # 0 or omitted: keep the original single listener.
+      # CloudflareWSPublicKey: "" # Optional, signed HTTP WS only. See docs/Cloudflare.md.
       # CloudflareOriginTokenSHA256: "" # Optional, WSS only. See docs/Cloudflare.md.
       EnableREALITY: false
       CertConfig:

@@ -43,7 +43,7 @@ WS 入口未启用传输层 TLS；WSS 入口启用了 TLS。
 
 ## CDN 回源
 
-1.0.2 支持按节点启用 [Cloudflare 真实 IP 识别](Cloudflare.md)。仅对 Cloudflare 直接以 HTTPS 连接 XrayR 的 WSS 入口生效，默认关闭。双入口的明文 WS 沿用原行为。
+1.0.3 支持在 [Cloudflare 直接回源](Cloudflare.md)时按节点、按入口识别客户端 IP，两项均默认关闭，直连节点不填。明文 WS 由 Worker 签名，节点填写 `CloudflareWSPublicKey`，监听端口使用面板下发值，支持 80、2082 等 Cloudflare HTTP 端口。WSS 保留 1.0.2 的 `CloudflareOriginTokenSHA256` 配置，令牌仅可用于 HTTPS 回源。双入口可独立开启或同时开启。两个入口都启用时，同一用户从同一公网 IP 连接按一个 IP 统计，流量仍分别计入总量。
 
 客户端 TLS 连接 CDN 时，证书校验对象是 CDN 边缘站点。若 CDN 在边缘终止 TLS，
 再用 HTTP 回源 80，源站无需使用新增的 443 入口。

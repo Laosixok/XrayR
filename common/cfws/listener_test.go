@@ -1,6 +1,7 @@
 package cfws
 
 import (
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -89,7 +90,7 @@ func TestCloudflareAddress(t *testing.T) {
 	}
 }
 
-// Present synthetic edge addresses on a loopback-only TLS server.
+// Present synthetic edge addresses on a loopback-only server.
 type edgeListener struct {
 	net.Listener
 	count atomic.Uint32
@@ -110,13 +111,29 @@ func (l *edgeListener) Accept() (net.Conn, error) {
 }
 
 func TestCloudflareWSSOnlineReport(t *testing.T) {
+	testOnlineReport(t, false)
+}
+
+func TestCloudflareWSOnlineReport(t *testing.T) {
+	testOnlineReport(t, true)
+}
+
+func testOnlineReport(t *testing.T, plain bool) {
+	t.Helper()
 	token, digest := credentials()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
 	lim := limiter.New()
 	users := []api.UserInfo{{UID: 7, DeviceLimit: 1}}
 	if err := lim.AddInboundLimiter("node", 0, &users, nil); err != nil {
 		t.Fatal(err)
 	}
 	h := &originHandler{config: &ws.Config{Path: "/api/v1"}, digest: digest}
+	if plain {
+		h.proofs = &wsVerifier{key: pub}
+	}
 	h.accept = func(c stat.Connection) {
 		defer c.Close()
 		c.SetDeadline(time.Now().Add(3 * time.Second))
@@ -136,16 +153,30 @@ func TestCloudflareWSSOnlineReport(t *testing.T) {
 	}
 	s := httptest.NewUnstartedServer(h)
 	s.Listener = &edgeListener{Listener: s.Listener}
-	s.StartTLS()
+	dialer := websocket.Dialer{HandshakeTimeout: 3 * time.Second}
+	if plain {
+		s.Start()
+	} else {
+		s.StartTLS()
+		dialer.TLSClientConfig = &tls.Config{RootCAs: s.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs}
+	}
 	defer s.Close()
-	dialer := websocket.Dialer{HandshakeTimeout: 3 * time.Second, TLSClientConfig: &tls.Config{RootCAs: s.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs}}
 	for i := 0; i < 3; i++ {
 		header := http.Header{}
 		header.Set("CF-Connecting-IP", "192.0.2.8")
-		header.Set("X-Origin-Verify", token)
+		if plain {
+			host := "node.example.com"
+			if i != 0 {
+				host += ":2082"
+			}
+			header.Set("Host", host)
+			header.Set(proofHeader, signRequest(t, priv, host, "/api/v1", "192.0.2.8", time.Now().Unix()))
+		} else {
+			header.Set("X-Origin-Verify", token)
+		}
 		header.Set("X-Forwarded-For", "192.0.2.99")
 		header.Set("Sec-WebSocket-Protocol", base64.RawURLEncoding.EncodeToString([]byte("he")))
-		c, _, err := dialer.Dial("wss"+strings.TrimPrefix(s.URL, "https")+"/api/v1", header)
+		c, _, err := dialer.Dial("ws"+strings.TrimPrefix(s.URL, "http")+"/api/v1", header)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -156,7 +187,7 @@ func TestCloudflareWSSOnlineReport(t *testing.T) {
 		_, data, err := c.ReadMessage()
 		c.Close()
 		if err != nil || string(data) != "hello" {
-			t.Fatalf("WSS early data: %q %v", data, err)
+			t.Fatalf("WebSocket early data: %q %v", data, err)
 		}
 	}
 	online, err := lim.GetOnlineDevice("node")

@@ -149,6 +149,18 @@ func InboundBuilder(config *Config, nodeInfo *api.NodeInfo, tag string) (*core.I
 		return nil, fmt.Errorf("convert TransportProtocol failed: %s", err)
 	}
 
+	// The additional TLS listener reuses this node's config. It must never
+	// inherit the cleartext listener's address verification mechanism.
+	if config.CloudflareWSPublicKey != "" {
+		if networkType != "websocket" || config.EnableProxyProtocol || nodeInfo.EnableREALITY || config.EnableREALITY ||
+			(nodeInfo.EnableTLS && (config.WSAdditionalTLSPort == 0 || config.CertConfig == nil)) {
+			return nil, fmt.Errorf("CloudflareWSPublicKey requires a plain WebSocket listener without REALITY or PROXY protocol")
+		}
+		if err := cfws.ValidateWSPublicKey(config.CloudflareWSPublicKey); err != nil {
+			return nil, err
+		}
+	}
+
 	switch networkType {
 	case "tcp":
 		tcpSetting := &conf.TCPConfig{
@@ -225,8 +237,7 @@ func InboundBuilder(config *Config, nodeInfo *api.NodeInfo, tag string) (*core.I
 		}
 	}
 
-	cf := config.CloudflareOriginTokenSHA256 != ""
-	if cf {
+	if config.CloudflareOriginTokenSHA256 != "" {
 		if networkType != "websocket" || isREALITY || config.EnableProxyProtocol ||
 			config.CertConfig == nil || config.CertConfig.CertMode == "none" ||
 			(!nodeInfo.EnableTLS && config.WSAdditionalTLSPort == 0) {
@@ -260,8 +271,13 @@ func InboundBuilder(config *Config, nodeInfo *api.NodeInfo, tag string) (*core.I
 	inboundDetourConfig.StreamSetting = streamSetting
 
 	inbound, err := inboundDetourConfig.Build()
-	// In dual-entry mode the cleartext listener stays on the stock WS transport.
-	if err == nil && cf && nodeInfo.EnableTLS {
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case !nodeInfo.EnableTLS && config.CloudflareWSPublicKey != "":
+		err = cfws.ConfigureWS(inbound, config.CloudflareWSPublicKey)
+	case nodeInfo.EnableTLS && config.CloudflareOriginTokenSHA256 != "":
 		err = cfws.Configure(inbound, config.CloudflareOriginTokenSHA256)
 	}
 	return inbound, err

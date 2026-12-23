@@ -1,5 +1,5 @@
-// Package cfws restores the client address on authenticated Cloudflare WSS
-// connections only. It never uses arbitrary forwarding chains or affects WS.
+// Package cfws restores a verified Cloudflare client address on opted-in
+// WS and WSS listeners. It never interprets arbitrary forwarding chains.
 package cfws
 
 import (
@@ -61,26 +61,31 @@ func ValidateDigest(value string) error {
 // per-origin header before considering the single Cloudflare client address.
 // The token does not grant access to the node. User auth stays in Xray.
 func clientAddress(peer net.Addr, header http.Header, digest [sha256.Size]byte) net.Addr {
-	tcp, ok := peer.(*net.TCPAddr)
-	if !ok || !isEdge(tcp.AddrPort().Addr()) {
+	ip, ok := edgeClient(peer, header)
+	if !ok {
 		return peer
 	}
 	token := header.Values("X-Origin-Verify")
-	clients := header.Values("CF-Connecting-IP")
-	if len(token) != 1 || len(token[0]) != 64 || len(clients) != 1 {
+	if len(token) != 1 || len(token[0]) != 64 {
 		return peer
 	}
 	sum := sha256.Sum256([]byte(token[0]))
 	if subtle.ConstantTimeCompare(sum[:], digest[:]) != 1 {
 		return peer
 	}
+	return &net.TCPAddr{IP: net.IP(ip.AsSlice())}
+}
+
+func edgeClient(peer net.Addr, header http.Header) (netip.Addr, bool) {
+	tcp, ok := peer.(*net.TCPAddr)
+	clients := header.Values("CF-Connecting-IP")
+	if !ok || !isEdge(tcp.AddrPort().Addr()) || len(clients) != 1 {
+		return netip.Addr{}, false
+	}
 	ip, err := netip.ParseAddr(clients[0])
 	if err != nil || ip.Zone() != "" {
-		return peer
+		return netip.Addr{}, false
 	}
 	ip = ip.Unmap()
-	if !ip.IsGlobalUnicast() || ip.IsPrivate() {
-		return peer
-	}
-	return &net.TCPAddr{IP: net.IP(ip.AsSlice())}
+	return ip, ip.IsGlobalUnicast() && !ip.IsPrivate()
 }

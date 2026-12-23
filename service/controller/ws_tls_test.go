@@ -114,14 +114,22 @@ func wsEcho(port int, secure bool, roots *x509.CertPool, targetPort int, id stri
 }
 
 func TestWSDualEntryLifecycle(t *testing.T) {
-	testWSDualEntryLifecycle(t, false)
+	testWSDualEntryLifecycle(t, false, "")
 }
 
 func TestWSDualEntryLifecycleWithOriginToken(t *testing.T) {
-	testWSDualEntryLifecycle(t, true)
+	testWSDualEntryLifecycle(t, true, "")
 }
 
-func testWSDualEntryLifecycle(t *testing.T, checkOrigin bool) {
+func TestWSDualEntryLifecycleWithSignedWS(t *testing.T) {
+	testWSDualEntryLifecycle(t, false, workerPublicKey(t))
+}
+
+func TestWSDualEntryLifecycleWithBothOrigins(t *testing.T) {
+	testWSDualEntryLifecycle(t, true, workerPublicKey(t))
+}
+
+func testWSDualEntryLifecycle(t *testing.T, checkOrigin bool, wsPublicKey string) {
 	var originToken, originDigest string
 	if checkOrigin {
 		var raw [32]byte
@@ -134,6 +142,11 @@ func testWSDualEntryLifecycle(t *testing.T, checkOrigin bool) {
 	}
 	headers := func(secure bool) http.Header {
 		h := http.Header{"Host": []string{"legacy-client.example.net"}}
+		if !secure && wsPublicKey != "" {
+			// Real clients do not supply a Worker signature; their original
+			// connection must still work and ignore unverified IP headers.
+			h.Set("CF-Connecting-IP", "192.0.2.10")
+		}
 		if checkOrigin {
 			// Neither loopback connection is from an edge, even with the matching token.
 			// Use different addresses to make accidental attribution visible on either entry.
@@ -220,6 +233,7 @@ func testWSDualEntryLifecycle(t *testing.T, checkOrigin bool) {
 				DisableGetRule:              true,
 				WSAdditionalTLSPort:         uint16(tlsPort),
 				CloudflareOriginTokenSHA256: originDigest,
+				CloudflareWSPublicKey:       wsPublicKey,
 				CertConfig:                  &mylego.CertConfig{CertMode: "file", CertFile: cert, KeyFile: key, CertDomain: "node.example"},
 			},
 		}},
@@ -257,14 +271,16 @@ func testWSDualEntryLifecycle(t *testing.T, checkOrigin bool) {
 	if err != nil || online == nil || len(*online) != 1 || (*online)[0].UID != 1 || (*online)[0].IP != "127.0.0.1" {
 		t.Fatalf("WS/WSS direct connections must share the loopback IP: %+v, %v", online, err)
 	}
+	// Allow the two entries to fall into separate reporting intervals.
+	want := 2 * int64(len("dual-entry-echo"))
 	deadline := time.Now().Add(5 * time.Second)
-	for reported.Load() == 0 && time.Now().Before(deadline) {
+	for (reportedUp.Load() < want || reportedDown.Load() < want) && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	if reported.Load() == 0 {
 		t.Fatal("no user traffic report after WS/WSS traffic")
 	}
-	if reportedUp.Load() != 2*int64(len("dual-entry-echo")) || reportedDown.Load() != 2*int64(len("dual-entry-echo")) {
+	if reportedUp.Load() != want || reportedDown.Load() != want {
 		t.Fatalf("combined traffic must count both entries exactly once: up=%d down=%d", reportedUp.Load(), reportedDown.Load())
 	}
 	enabled.Store(false)

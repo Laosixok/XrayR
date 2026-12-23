@@ -9,6 +9,7 @@ unit_dir="/etc/systemd/system"
 bin_link="/usr/local/bin/XrayR"
 legacy_bin_dir="/usr/bin"
 version="latest"
+local_dir=""
 template="default"
 restart_running=1
 work_dir=""
@@ -21,11 +22,12 @@ fail() { printf '错误：%s\n' "$*" >&2; exit 1; }
 info() { printf '%s\n' "$*"; }
 usage() {
     cat <<'HELP'
-用法：bash install.sh [--version 1.0.2] [--template default|ws-tls|protocols] [--no-restart]
+用法：bash install.sh [--version 1.0.3] [--local-dir 目录] [--template default|ws-tls|protocols] [--no-restart]
 默认下载本仓库最新 Release。重复运行用于升级。
 保留现有配置和证书，兼容旧服务的 -config 参数。首次安装设置开机自启，不立即启动。
 运行中的服务重启失败时尝试恢复旧程序和启动参数。成功后不保留升级副本。
 --menu-only 只安装或修复管理菜单，不重新下载主程序。
+--local-dir 从指定目录读取 ZIP 和 SHA256SUMS，不联网。请同时指定 --version。
 --template 只决定首次创建的配置模板；不会替换现有 config.yml。
 --no-restart 升级后不重启已运行的服务。
 HELP
@@ -35,6 +37,10 @@ parse_args() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --version) [[ $# -ge 2 ]] || fail '--version 缺少版本号'; version="$2"; shift 2 ;;
+            --local-dir)
+                [[ $# -ge 2 && -n "${2:-}" && -d "${2:-}" ]] || fail '--local-dir 需要一个已存在的目录'
+                local_dir="$2"
+                shift 2 ;;
             --template) [[ $# -ge 2 ]] || fail '--template 缺少模板名'; template="$2"; shift 2 ;;
             --menu-only) menu_only=1; shift ;;
             --no-restart) restart_running=0; shift ;;
@@ -43,6 +49,10 @@ parse_args() {
         esac
     done
     [[ "$version" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || fail '版本号格式无效'
+    if [[ -n "$local_dir" ]]; then
+        [[ "$version" != latest ]] || fail '本地安装请使用 --version 指定版本号'
+        [[ "$menu_only" == 0 ]] || fail '--local-dir 不能与 --menu-only 同时使用'
+    fi
     case "$template" in default|ws-tls|protocols) ;; *) fail '模板仅支持 default、ws-tls 或 protocols' ;; esac
 }
 
@@ -65,6 +75,13 @@ has_ca_bundle() {
 ensure_dependencies() {
     local cmd package need_cert=1
     local packages=()
+    if [[ -n "$local_dir" ]]; then
+        # No downloads or package-manager operations in local mode.
+        for cmd in unzip sha256sum awk install mktemp sed cp df grep mv ln head readlink; do
+            command -v "$cmd" >/dev/null 2>&1 || fail "本地升级缺少 $cmd，请预先安装"
+        done
+        return 0
+    fi
     for cmd in curl unzip sha256sum awk install mktemp sed cp df du; do
         if ! command -v "$cmd" >/dev/null 2>&1; then
             case "$cmd" in
@@ -173,17 +190,26 @@ install_release() {
     work_dir=$(mktemp -d)
     trap finish_install EXIT
     local base="https://github.com/$repo/releases/download/$version"
-    info "下载 XrayR $version ($asset)…"
-    curl -fsSL --retry 3 "$base/$asset" -o "$work_dir/$asset"
-    curl -fsSL --retry 3 "$base/SHA256SUMS" -o "$work_dir/SHA256SUMS"
+    if [[ -n "$local_dir" ]]; then
+        info "读取 XrayR $version 本地包 ($asset)…"
+        for file in "$asset" SHA256SUMS; do
+            [[ -f "$local_dir/$file" && -s "$local_dir/$file" ]] || fail "本地目录缺少有效的 $file"
+            cp -- "$local_dir/$file" "$work_dir/$file"
+        done
+    else
+        info "下载 XrayR $version ($asset)…"
+        curl -fsSL --retry 3 "$base/$asset" -o "$work_dir/$asset"
+        curl -fsSL --retry 3 "$base/SHA256SUMS" -o "$work_dir/SHA256SUMS"
+    fi
     verify_archive
     mkdir "$work_dir/unpacked"
     unzip -oq "$work_dir/$asset" -d "$work_dir/unpacked" </dev/null || fail '解压失败，请检查磁盘空间；未替换现有程序'
     [[ -f "$work_dir/unpacked/XrayR" && ! -L "$work_dir/unpacked/XrayR" ]] || fail '发行包缺少常规程序文件'
-    if [[ -f "$work_dir/unpacked/XrayR.sh" && ! -L "$work_dir/unpacked/XrayR.sh" ]]; then
+    if [[ -s "$work_dir/unpacked/XrayR.sh" && -f "$work_dir/unpacked/XrayR.sh" && ! -L "$work_dir/unpacked/XrayR.sh" ]]; then
         cp "$work_dir/unpacked/XrayR.sh" "$work_dir/manager.sh"
         bash -n "$work_dir/manager.sh" || fail '包内管理脚本语法检查失败'
     else
+        [[ -z "$local_dir" ]] || fail '本地发行包缺少管理脚本 XrayR.sh'
         download_manager
     fi
     case "$template" in
@@ -191,10 +217,16 @@ install_release() {
         ws-tls) candidate="config_sspanel_metron_ws_tls.yml.example" ;;
         protocols) candidate="config_sspanel_metron_protocols.yml.example" ;;
     esac
-    if [[ "$template" == default && ! -f "$work_dir/unpacked/$candidate" && ! -e "$config_dir/config.yml" ]]; then
+    if [[ -z "$local_dir" && "$template" == default && ! -f "$work_dir/unpacked/$candidate" && ! -e "$config_dir/config.yml" ]]; then
         curl -fsSL --retry 3 "https://raw.githubusercontent.com/$repo/master/release/config/$candidate" -o "$work_dir/unpacked/$candidate"
     fi
     [[ -e "$config_dir/config.yml" || -f "$work_dir/unpacked/$candidate" ]] || fail '发行包缺少所选配置模板'
+    ensure_dir 0755 "$install_dir"
+    if command -v flock >/dev/null 2>&1; then
+        # Check the current service state under the same lock as the replacement.
+        exec 9<"$install_dir"
+        flock -n 9 || fail '无法获取升级锁，请检查是否已有安装任务。未替换现有程序'
+    fi
     if [[ -e "$install_dir/XrayR" || -e "$unit" ]]; then first_install=0; fi
     [[ ! -L "$config_dir/config.yml" || -f "$config_dir/config.yml" ]] || fail '现有配置链接不可用，请先检查链接目标'
     [[ ! -L "$install_dir/XrayR" ]] || fail '主程序为自定义符号链接，请按原部署方式升级'
@@ -203,7 +235,6 @@ install_release() {
     if [[ "$was_running" == 1 && ! -f "$install_dir/XrayR" ]]; then
         fail '服务正在其他路径运行，请按原部署方式升级'
     fi
-    ensure_dir 0755 "$install_dir"
     stage_dir=$(mktemp -d "$install_dir/.upgrade.XXXXXXXX")
     install -m 0755 "$work_dir/unpacked/XrayR" "$stage_dir/XrayR"
     reported=$("$stage_dir/XrayR" version) || fail '新程序无法运行，未替换现有程序'
@@ -265,6 +296,7 @@ UNIT
             fail '新版本启动检查失败，正在尝试回退。'
         fi
         info '已重启 XrayR，服务通过 10 秒启动检查。'
+        info '请等待用户同步完成，再核对客户端连接、在线 IP 和流量。'
     elif [[ "$was_running" == 1 ]]; then
         info '已暂缓重启。当前进程仍在运行旧版，请择时执行 systemctl restart XrayR.service。'
     elif [[ "$first_install" == 0 ]]; then
@@ -273,6 +305,9 @@ UNIT
     rollback_pending=0
     install_manager
     info "XrayR $version 安装完成。现有配置和证书保持不变。"
+    if [[ -f "$work_dir/unpacked/Cloudflare.md" ]]; then
+        info "Cloudflare 真实 IP 识别沿用现有配置。部署说明 https://github.com/$repo/blob/$version/docs/Cloudflare.md"
+    fi
     if [[ "$first_install" == 1 ]]; then
         info "填写 $config_dir/config.yml 后执行 systemctl start XrayR.service"
     fi
@@ -295,7 +330,7 @@ wait_service() {
 
 download_manager() {
     curl -fsSL --retry 3 "https://raw.githubusercontent.com/$repo/master/XrayR.sh" -o "$work_dir/manager.sh"
-    bash -n "$work_dir/manager.sh" || fail '管理脚本语法检查失败'
+    [[ -s "$work_dir/manager.sh" ]] && bash -n "$work_dir/manager.sh" || fail '管理脚本为空或语法检查失败'
 }
 install_manager() {
     ensure_dir 0755 "$install_dir"

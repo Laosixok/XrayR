@@ -37,10 +37,12 @@ CertConfig:
 宿主机的配置目录挂载到容器 `/etc/XrayR`。自动申请证书时改用相应 CertMode，
 保持目录可写；容器工作目录也设为该目录，使证书状态随目录持久保存。
 
-按实际节点配置开放防火墙：WS 需要 TCP 80，WSS / AnyTLS 通常需要 TCP 443，
+按实际节点配置开放防火墙。WS 使用面板指定的 TCP 端口，例如 80 或 2082，WSS / AnyTLS 通常需要 TCP 443，
 Hysteria2 需要配置端口的 UDP。TCP 与 UDP 是不同端口类型，可使用相同数字；
 两个 TCP 服务不能同时占用同一监听地址和端口。
 容器使用 host 网络时不添加 `ports`，也不需要 `privileged`。
+
+如需 [Cloudflare WS/WSS 真实 IP 识别](Cloudflare.md)，修改宿主机挂载目录中的配置。Worker 在 Cloudflare 部署，不将私钥放入容器或配置目录。修改后在 Compose 目录用 `docker compose restart` 重启并检查日志。
 
 ## 构建和启动
 
@@ -74,10 +76,10 @@ docker compose logs --tail=100
 ## 不使用 Compose
 
 ```bash
-docker build -t xrayr-local:1.0.2 .
+docker build -t xrayr-local:1.0.3 .
 docker run -d --name xrayr --restart unless-stopped --network host \
   --mount type=bind,source=/opt/xrayr/config,target=/etc/XrayR \
-  xrayr-local:1.0.2
+  xrayr-local:1.0.3
 ```
 
 默认教程面向 Linux。Docker Desktop 的 host 网络支持条件不同，请按 Docker 官方说明配置。

@@ -7,6 +7,8 @@ import (
 )
 
 type Config struct {
+	// Only the plain WS entry uses this optional Worker verification key.
+	CloudflareWSPublicKey string `mapstructure:"CloudflareWSPublicKey"`
 	// Only the authenticated Cloudflare WSS entry uses this optional digest.
 	CloudflareOriginTokenSHA256 string                         `mapstructure:"CloudflareOriginTokenSHA256"`
 	OutboundFinalRules          []*conf.FreedomFinalRuleConfig `mapstructure:"OutboundFinalRules"`

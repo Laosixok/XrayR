@@ -1,4 +1,4 @@
-// WSS handshake adapted from Xray-core transport/internet/websocket/hub.go
+// WebSocket handshake adapted from Xray-core transport/internet/websocket/hub.go
 // (a4a3dff5b20c), Mozilla Public License 2.0. Framing remains in Xray-core.
 package cfws
 
@@ -29,15 +29,27 @@ import (
 )
 
 const protocol = "xrayr-cloudflare-wss"
+const wsProtocol = "xrayr-cloudflare-ws"
 const digestKey = "X-Origin-Verify-SHA256"
+const publicKeyField = "X-XrayR-WS-Public-Key"
 
 func init() {
 	common.Must(internet.RegisterTransportListener(protocol, listen))
+	common.Must(internet.RegisterTransportListener(wsProtocol, listen))
 }
 
 // Configure switches only this generated inbound to the authenticated listener.
 // Keep the compiled WS path (including early data parsing) and Xray's TLS config.
 func Configure(inbound *core.InboundHandlerConfig, digest string) error {
+	return configureTransport(inbound, protocol, digestKey, digest)
+}
+
+// ConfigureWS is independent of the WSS token, including in dual-entry mode.
+func ConfigureWS(inbound *core.InboundHandlerConfig, publicKey string) error {
+	return configureTransport(inbound, wsProtocol, publicKeyField, publicKey)
+}
+
+func configureTransport(inbound *core.InboundHandlerConfig, transport, field, value string) error {
 	raw, err := inbound.ReceiverSettings.GetInstance()
 	if err != nil {
 		return err
@@ -51,19 +63,19 @@ func Configure(inbound *core.InboundHandlerConfig, digest string) error {
 		if ts.ProtocolName != "websocket" {
 			continue
 		}
-		value, err := ts.GetTypedSettings()
+		typed, err := ts.GetTypedSettings()
 		if err != nil {
 			return err
 		}
-		settings, ok := value.(*ws.Config)
+		settings, ok := typed.(*ws.Config)
 		if !ok {
 			break
 		}
 		// Private metadata for this inbound only. Never transmitted to a client.
-		settings.Header = map[string]string{digestKey: digest}
+		settings.Header = map[string]string{field: value}
 		ts.Settings = serial.ToTypedMessage(settings)
-		ts.ProtocolName = protocol
-		stream.ProtocolName = protocol
+		ts.ProtocolName = transport
+		stream.ProtocolName = transport
 		inbound.ReceiverSettings = serial.ToTypedMessage(receiver)
 		return nil
 	}
@@ -73,37 +85,57 @@ func Configure(inbound *core.InboundHandlerConfig, digest string) error {
 func listen(ctx context.Context, address xnet.Address, port xnet.Port, stream *internet.MemoryStreamConfig, accept internet.ConnHandler) (internet.Listener, error) {
 	settings, ok := stream.ProtocolSettings.(*ws.Config)
 	security := xtls.ConfigFromStreamSettings(stream)
-	if !ok || security == nil || port == 0 || stream.FinalMask != nil || settings.AcceptProxyProtocol || stream.SocketSettings.GetAcceptProxyProtocol() {
-		return nil, errors.New("Cloudflare WSS requires direct TCP and TLS")
+	if !ok || settings == nil || port == 0 || stream.FinalMask != nil || settings.AcceptProxyProtocol || stream.SocketSettings.GetAcceptProxyProtocol() {
+		return nil, errors.New("Cloudflare WebSocket requires direct TCP without PROXY protocol")
 	}
 	handler := &originHandler{config: settings, accept: accept}
-	digest := settings.Header[digestKey]
-	if err := ValidateDigest(digest); err != nil {
-		return nil, err
-	}
-	if _, err := hex.Decode(handler.digest[:], []byte(digest)); err != nil {
-		return nil, err
+	switch stream.ProtocolName {
+	case protocol:
+		if security == nil {
+			return nil, errors.New("Cloudflare WSS requires TLS")
+		}
+		digest := settings.Header[digestKey]
+		if err := ValidateDigest(digest); err != nil {
+			return nil, err
+		}
+		if _, err := hex.Decode(handler.digest[:], []byte(digest)); err != nil {
+			return nil, err
+		}
+	case wsProtocol:
+		if stream.SecuritySettings != nil {
+			return nil, errors.New("Cloudflare WS signing requires a plain WS listener")
+		}
+		key, err := parseWSPublicKey(settings.Header[publicKeyField])
+		if err != nil {
+			return nil, err
+		}
+		handler.proofs = &wsVerifier{key: key}
+	default:
+		return nil, errors.New("unknown Cloudflare WebSocket transport")
 	}
 	ln, err := internet.ListenSystem(ctx, &net.TCPAddr{IP: address.IP(), Port: int(port)}, stream.SocketSettings)
 	if err != nil {
 		return nil, err
 	}
-	tlsConfig := security.GetTLSConfig()
-	tlsConfig.NextProtos = []string{"http/1.1"}
-	secured := tls.NewListener(ln, tlsConfig)
+	if security != nil {
+		tlsConfig := security.GetTLSConfig()
+		tlsConfig.NextProtos = []string{"http/1.1"}
+		ln = tls.NewListener(ln, tlsConfig)
+	}
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 4 * time.Second, MaxHeaderBytes: 8192}
 	go func() {
-		if err := server.Serve(secured); err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, http.ErrServerClosed) {
-			fmt.Printf("Cloudflare WSS listener stopped: %v\n", err)
+		if err := server.Serve(ln); err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, http.ErrServerClosed) {
+			fmt.Printf("Cloudflare WebSocket listener stopped: %v\n", err)
 		}
 	}()
-	return secured, nil
+	return ln, nil
 }
 
 type originHandler struct {
 	config *ws.Config
 	accept internet.ConnHandler
 	digest [sha256.Size]byte
+	proofs *wsVerifier // only for non-TLS WS, never accepts the static token
 }
 
 var upgrade = websocket.Upgrader{
@@ -112,7 +144,7 @@ var upgrade = websocket.Upgrader{
 }
 
 func (h *originHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.TLS == nil || r.URL.Path != h.config.GetNormalizedPath() ||
+	if (r.TLS == nil) != (h.proofs != nil) || r.URL.Path != h.config.GetNormalizedPath() ||
 		(h.config.Host != "" && !internet.IsValidHTTPHost(r.Host, h.config.Host)) {
 		w.WriteHeader(http.StatusNotFound)
 		return
@@ -130,6 +162,11 @@ func (h *originHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	remote := clientAddress(conn.RemoteAddr(), r.Header, h.digest)
+	remote := conn.RemoteAddr()
+	if h.proofs != nil {
+		remote = h.proofs.clientAddress(remote, r, time.Now().Unix())
+	} else {
+		remote = clientAddress(remote, r.Header, h.digest)
+	}
 	h.accept(ws.NewConnection(conn, remote, early, h.config.HeartbeatPeriod))
 }

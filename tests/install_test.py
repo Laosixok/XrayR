@@ -10,7 +10,7 @@ with tempfile.TemporaryDirectory(prefix='xrayr-install-test-') as temp:
     root = pathlib.Path(temp)
     archive = root / 'XrayR-linux-amd64.zip'
     with zipfile.ZipFile(archive, 'w') as z:
-        z.writestr('XrayR', '#!/bin/sh\necho "XrayR 1.0.2 (offline fixture)"\n')
+        z.writestr('XrayR', '#!/bin/sh\necho "XrayR 1.0.3 (offline fixture)"\n')
         z.writestr('XrayR.sh', (script.parent / 'XrayR.sh').read_bytes())
         z.writestr('route.json', 'new default')
         z.writestr('dns.json', 'new default')
@@ -29,7 +29,7 @@ bin_link="$fixture/links/XrayR"
 legacy_bin_dir="$fixture/legacy-bin"
 sleep() { :; }
 check_install_space() { :; }
-version=1.0.2
+version=1.0.3
 asset=XrayR-linux-amd64.zip
 template=protocols
 curl() { local url="$4"; cp "$fixture/${url##*/}" "$6"; }
@@ -91,18 +91,18 @@ install_release
     (legacy / 'XrayR').write_bytes(standalone)
     assert run().returncode == 0
     assert not (legacy / 'XrayR').is_symlink() and (legacy / 'XrayR').read_bytes() == standalone
-    # Explicit delay, an inactive service and two previous versions must retain all local settings.
+    # Explicit delay, an inactive service and three previous versions must retain all local settings.
     (root / 'config/dns.json').unlink()
     (root / 'config/dns.json').symlink_to('custom-dns.json')
     (root / 'config/custom-dns.json').write_text('custom DNS')
-    for old in ('1.0.0', '1.0.1'):
+    for old in ('1.0.0', '1.0.1', '1.0.2'):
         (root / 'bin/XrayR').write_text('previous '+old)
         (root / 'service-calls').write_text('')
-        defer = active_harness.replace('version=1.0.2', 'version=1.0.2\nrestart_running=0')
+        defer = active_harness.replace('version=1.0.3', 'version=1.0.3\nrestart_running=0')
         ready = subprocess.run(['bash','-c',defer,'test',str(script),temp], capture_output=True,text=True)
         assert ready.returncode == 0 and '暂缓重启' in ready.stdout, ready.stderr
         assert 'restart' not in (root / 'service-calls').read_text()
-        assert '1.0.2' in (root / 'bin/XrayR').read_text()
+        assert '1.0.3' in (root / 'bin/XrayR').read_text()
         assert (root / 'config/dns.json').is_symlink() and (root / 'config/dns.json').read_text() == 'custom DNS'
         assert config.stat().st_ino == config_stat.st_ino and config.read_text() == 'existing: keep\n'
         assert (root / 'config/cert/example.key').read_text() == 'fictional-test-key\n'
@@ -123,7 +123,7 @@ install_release
     assert (root / 'bin/XrayR').read_text() == 'original executable'
     assert unit.read_text() == old_unit
     assert not list((root / 'bin').glob('.upgrade.*'))
-    wrong_version = subprocess.run(['bash','-c',harness.replace('version=1.0.2','version=1.0.1'),'test',str(script),temp],capture_output=True,text=True)
+    wrong_version = subprocess.run(['bash','-c',harness.replace('version=1.0.3','version=1.0.1'),'test',str(script),temp],capture_output=True,text=True)
     assert wrong_version.returncode != 0 and '版本不符' in wrong_version.stderr
     assert (root / 'bin/XrayR').read_text() == 'original executable'
     assert unit.read_text() == old_unit
@@ -134,13 +134,58 @@ install_release
     assert rejected.returncode != 0
     assert (root / 'bin/XrayR').read_bytes() == before
     one_line = subprocess.run(['bash', '-c', 'bash <(cat "$1") --help', 'test', str(script)], capture_output=True, text=True)
-    assert one_line.returncode == 0 and '--version 1.0.2' in one_line.stdout
-print('Installer checks passed: legacy units, 1.0.0/1.0.1 upgrades, config/cert preservation, deferred restarts, rollback and version/checksum rejection.')
+    assert one_line.returncode == 0 and '--version 1.0.3' in one_line.stdout and '--local-dir' in one_line.stdout
+    # No network or package manager in local mode, even without a CA bundle.
+    local_dir = root / 'local release'
+    local_dir.mkdir()
+    (local_dir / archive.name).write_bytes(archive.read_bytes())
+    sums = local_dir / 'SHA256SUMS'
+    sums.write_text(checksum + '  ' + archive.name + '\n')
+    config.rename(root / 'config/node.yml')
+    config.symlink_to('node.yml')
+    custom = '[Service]\nUser=example\nExecStart=/usr/local/XrayR/XrayR -config=/etc/XrayR/node.yml\nRestartSec=7\n'
+    unit.write_text(custom)
+    local_setup = r'''
+version=latest
+curl() { touch "$fixture/network"; return 1; }
+apt-get() { touch "$fixture/network"; return 1; }
+has_ca_bundle() { return 1; }
+shift 2
+parse_args "$@"
+ensure_dependencies
+resolve_version
+install_release
+'''
+    def offline(*args, refuse_lock=False):
+        setup = harness.rsplit('\ninstall_release', 1)[0] + '\n'
+        if refuse_lock:
+            setup += 'flock() { return 1; }\n'
+        cmd = ['bash', '-c', setup + local_setup, 'test', str(script), temp, '--local-dir', str(local_dir), *args]
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        assert not (root / 'network').exists()
+        return result
+    pinned = ['--version', '1.0.3']
+    assert offline().returncode != 0
+    assert offline(*pinned, '--menu-only').returncode != 0
+    assert '升级锁' in offline(*pinned, refuse_lock=True).stderr
+    sums.unlink()
+    assert offline(*pinned).returncode != 0
+    sums.write_text('0' * 64 + '  ' + archive.name + '\n')
+    assert '校验失败' in offline(*pinned).stderr
+    assert unit.read_text() == custom and (root / 'bin/XrayR').read_bytes() == before
+    sums.write_text(checksum + '  ' + archive.name + '\n')
+    assert offline(*pinned).returncode == 0
+    assert unit.read_text() == custom.replace(' -config=', ' --config=')
+    assert config.is_symlink() and config.stat().st_ino == config_stat.st_ino
+    assert config.read_text() == 'existing: keep\n'
+    assert not list((root / 'bin').glob('.upgrade.*'))
+print('Local package checks passed: offline upgrade, lock, linked config, -config=, missing and mismatched sums.')
+print('Installer checks passed: legacy units, 1.0.0/1.0.1/1.0.2 upgrades, config/cert preservation, deferred restarts, rollback and version/checksum rejection.')
 
 menu = (script.parent / 'XrayR.sh').read_text()
 update = menu[menu.index('\nupdate() {'):menu.index('\nconfig() {')]
-for args,expected,code in [('0','',0), ('0 1.0.2 --no-restart','--version 1.0.2 --no-restart',0),
-                           ('0 --no-restart','--no-restart',0),('0 1.0.2','--version 1.0.2',13)]:
+for args,expected,code in [('0','',0), ('0 1.0.3 --no-restart','--version 1.0.3 --no-restart',0),
+                           ('0 --no-restart','--no-restart',0),('0 1.0.3','--version 1.0.3',13)]:
     mock = 'run_installer() { echo "$*"; return %s; }\n' % code
     result = subprocess.run(['bash','-c',mock+update+'\nupdate '+args],capture_output=True,text=True)
     assert result.returncode == code and result.stdout.strip() == expected, result

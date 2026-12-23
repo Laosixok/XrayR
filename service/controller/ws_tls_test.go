@@ -5,10 +5,12 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -72,13 +74,13 @@ func testCertificate(t *testing.T) (string, string, *x509.CertPool) {
 	return certPath, keyPath, roots
 }
 
-func wsEcho(port int, secure bool, roots *x509.CertPool, targetPort int, id string) error {
+func wsEcho(port int, secure bool, roots *x509.CertPool, targetPort int, id string, headers http.Header) error {
 	scheme := "ws"
 	if secure {
 		scheme = "wss"
 	}
 	dialer := websocket.Dialer{HandshakeTimeout: time.Second, TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "node.example", MinVersion: tls.VersionTLS12}}
-	conn, _, err := dialer.Dial(fmt.Sprintf("%s://127.0.0.1:%d/api/v1", scheme, port), http.Header{"Host": []string{"legacy-client.example.net"}})
+	conn, _, err := dialer.Dial(fmt.Sprintf("%s://127.0.0.1:%d/api/v1", scheme, port), headers)
 	if err != nil {
 		return err
 	}
@@ -112,6 +114,39 @@ func wsEcho(port int, secure bool, roots *x509.CertPool, targetPort int, id stri
 }
 
 func TestWSDualEntryLifecycle(t *testing.T) {
+	testWSDualEntryLifecycle(t, false)
+}
+
+func TestWSDualEntryLifecycleWithOriginToken(t *testing.T) {
+	testWSDualEntryLifecycle(t, true)
+}
+
+func testWSDualEntryLifecycle(t *testing.T, checkOrigin bool) {
+	var originToken, originDigest string
+	if checkOrigin {
+		var raw [32]byte
+		if _, err := rand.Read(raw[:]); err != nil {
+			t.Fatal(err)
+		}
+		originToken = hex.EncodeToString(raw[:])
+		sum := sha256.Sum256([]byte(originToken))
+		originDigest = hex.EncodeToString(sum[:])
+	}
+	headers := func(secure bool) http.Header {
+		h := http.Header{"Host": []string{"legacy-client.example.net"}}
+		if checkOrigin {
+			// Neither loopback connection is from an edge, even with the matching token.
+			// Use different addresses to make accidental attribution visible on either entry.
+			clientIP := "192.0.2.10"
+			if secure {
+				clientIP = "192.0.2.11"
+			}
+			h.Set("CF-Connecting-IP", clientIP)
+			h.Set("X-Origin-Verify", originToken)
+		}
+		return h
+	}
+
 	cert, key, roots := testCertificate(t)
 	plainPort, tlsPort := freePort(t), freePort(t)
 	for tlsPort == plainPort {
@@ -172,7 +207,23 @@ func TestWSDualEntryLifecycle(t *testing.T) {
 		}
 	}))
 	defer mock.Close()
-	p := panel.New(&panel.Config{LogConfig: &panel.LogConfig{Level: "none"}, NodesConfig: []*panel.NodesConfig{{PanelType: "SSpanel", ApiConfig: &api.Config{APIHost: mock.URL, NodeID: 15, NodeType: "Vless"}, ControllerConfig: &controller.Config{OutboundFinalRules: []*conf.FreedomFinalRuleConfig{{Action: "allow", IP: &conf.StringList{"127.0.0.1/32"}}}, ListenIP: "127.0.0.1", SendIP: "0.0.0.0", UpdatePeriodic: 1, DisableGetRule: true, WSAdditionalTLSPort: uint16(tlsPort), CertConfig: &mylego.CertConfig{CertMode: "file", CertFile: cert, KeyFile: key, CertDomain: "node.example"}}}}})
+	p := panel.New(&panel.Config{
+		LogConfig: &panel.LogConfig{Level: "none"},
+		NodesConfig: []*panel.NodesConfig{{
+			PanelType: "SSpanel",
+			ApiConfig: &api.Config{APIHost: mock.URL, NodeID: 15, NodeType: "Vless"},
+			ControllerConfig: &controller.Config{
+				OutboundFinalRules:          []*conf.FreedomFinalRuleConfig{{Action: "allow", IP: &conf.StringList{"127.0.0.1/32"}}},
+				ListenIP:                    "127.0.0.1",
+				SendIP:                      "0.0.0.0",
+				UpdatePeriodic:              1,
+				DisableGetRule:              true,
+				WSAdditionalTLSPort:         uint16(tlsPort),
+				CloudflareOriginTokenSHA256: originDigest,
+				CertConfig:                  &mylego.CertConfig{CertMode: "file", CertFile: cert, KeyFile: key, CertDomain: "node.example"},
+			},
+		}},
+	})
 	p.Start()
 	defer p.Close()
 	targetPort := target.Addr().(*net.TCPAddr).Port
@@ -187,7 +238,7 @@ func TestWSDualEntryLifecycle(t *testing.T) {
 			scheme = "wss"
 		}
 		dialer := websocket.Dialer{HandshakeTimeout: time.Second, TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "node.example", MinVersion: tls.VersionTLS12}}
-		bad, response, err := dialer.Dial(fmt.Sprintf("%s://127.0.0.1:%d/wrong-path", scheme, port), http.Header{"Host": []string{"legacy-client.example.net"}})
+		bad, response, err := dialer.Dial(fmt.Sprintf("%s://127.0.0.1:%d/wrong-path", scheme, port), headers(secure))
 		if bad != nil {
 			bad.Close()
 		}
@@ -197,14 +248,14 @@ func TestWSDualEntryLifecycle(t *testing.T) {
 		if err == nil || response == nil || response.StatusCode != http.StatusNotFound {
 			t.Fatalf("wrong path must be rejected, secure=%v: response=%v, err=%v", secure, response, err)
 		}
-		if err := wsEcho(port, secure, roots, targetPort, id); err != nil {
+		if err := wsEcho(port, secure, roots, targetPort, id, headers(secure)); err != nil {
 			t.Fatalf("initial secure=%v: %v", secure, err)
 		}
 	}
 	c := p.Service[0].(*controller.Controller)
 	online, err := c.GetOnlineDevice(c.Tag)
-	if err != nil || len(*online) != 1 || (*online)[0].UID != 1 {
-		t.Fatalf("WS/WSS must share one online IP: %+v, %v", online, err)
+	if err != nil || online == nil || len(*online) != 1 || (*online)[0].UID != 1 || (*online)[0].IP != "127.0.0.1" {
+		t.Fatalf("WS/WSS direct connections must share the loopback IP: %+v, %v", online, err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for reported.Load() == 0 && time.Now().Before(deadline) {
@@ -225,7 +276,7 @@ func TestWSDualEntryLifecycle(t *testing.T) {
 		}
 		deadline = time.Now().Add(5 * time.Second)
 		for {
-			err := wsEcho(port, secure, roots, targetPort, id)
+			err := wsEcho(port, secure, roots, targetPort, id, headers(secure))
 			if err != nil {
 				break
 			}
@@ -243,7 +294,7 @@ func TestWSDualEntryLifecycle(t *testing.T) {
 		}
 		deadline = time.Now().Add(5 * time.Second)
 		for {
-			err := wsEcho(port, secure, roots, targetPort, id)
+			err := wsEcho(port, secure, roots, targetPort, id, headers(secure))
 			if err == nil {
 				break
 			}

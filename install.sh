@@ -12,16 +12,19 @@ version="latest"
 template="default"
 restart_running=1
 work_dir=""
+stage_dir=""
+rollback_pending=0
+restart_attempted=0
 menu_only=0
 
 fail() { printf '错误：%s\n' "$*" >&2; exit 1; }
 info() { printf '%s\n' "$*"; }
 usage() {
     cat <<'HELP'
-用法：bash install.sh [--version 1.0.1] [--template default|ws-tls|protocols] [--no-restart]
-默认下载本仓库最新 Release；重复运行用于升级。
-现有配置、证书保留；旧服务的 -config 参数自动兼容为 --config。首次安装设置开机自启，但不立即启动。
-升级不创建备份，不自动回退。
+用法：bash install.sh [--version 1.0.2] [--template default|ws-tls|protocols] [--no-restart]
+默认下载本仓库最新 Release。重复运行用于升级。
+保留现有配置和证书，兼容旧服务的 -config 参数。首次安装设置开机自启，不立即启动。
+运行中的服务重启失败时尝试恢复旧程序和启动参数。成功后不保留升级副本。
 --menu-only 只安装或修复管理菜单，不重新下载主程序。
 --template 只决定首次创建的配置模板；不会替换现有 config.yml。
 --no-restart 升级后不重启已运行的服务。
@@ -133,22 +136,56 @@ verify_archive() {
     done < <(unzip -Z1 "$work_dir/$asset")
 }
 
+ensure_dir() {
+    [[ -d "$2" ]] || install -d -m "$1" "$2"
+}
+
+# A temporary hard link keeps the previous executable available until the
+# service passes its startup checks. No credentials or user files are copied.
+finish_install() {
+    local status=$?
+    trap - EXIT
+    set +e
+    if [[ "$rollback_pending" == 1 ]]; then
+        status=1
+        if ! mv -f "$stage_dir/previous" "$install_dir/XrayR"; then
+            echo "旧程序恢复失败，保留恢复目录 $stage_dir" >&2
+            stage_dir=""
+        elif [[ -f "$stage_dir/old-unit" ]] && ! cat "$stage_dir/old-unit" > "$unit_dir/XrayR.service"; then
+            echo "服务文件恢复失败，保留恢复目录 $stage_dir" >&2
+            stage_dir=""
+        elif ! systemctl daemon-reload; then
+            echo '旧程序已恢复，systemd 重新加载失败，请检查服务。' >&2
+        elif [[ "$restart_attempted" == 1 ]] && { ! systemctl restart XrayR.service || ! wait_service; }; then
+            echo '旧程序已恢复，服务未通过启动检查，请检查 journalctl -u XrayR.service。' >&2
+        else
+            echo '已回退到旧程序和原有启动参数。' >&2
+        fi
+    fi
+    [[ -z "$stage_dir" ]] || rm -rf -- "$stage_dir"
+    [[ -z "$work_dir" ]] || rm -rf -- "$work_dir"
+    exit "$status"
+}
+
 install_release() {
-    local was_running=0 file candidate first_install=1
+    local was_running=0 file candidate first_install=1 reported unit="$unit_dir/XrayR.service"
     check_install_space
     work_dir=$(mktemp -d)
-    trap '[[ -z "$work_dir" ]] || rm -rf -- "$work_dir"' EXIT
+    trap finish_install EXIT
     local base="https://github.com/$repo/releases/download/$version"
     info "下载 XrayR $version ($asset)…"
     curl -fsSL --retry 3 "$base/$asset" -o "$work_dir/$asset"
     curl -fsSL --retry 3 "$base/SHA256SUMS" -o "$work_dir/SHA256SUMS"
     verify_archive
-    download_manager
     mkdir "$work_dir/unpacked"
     unzip -oq "$work_dir/$asset" -d "$work_dir/unpacked" </dev/null || fail '解压失败，请检查磁盘空间；未替换现有程序'
     [[ -f "$work_dir/unpacked/XrayR" && ! -L "$work_dir/unpacked/XrayR" ]] || fail '发行包缺少常规程序文件'
-    chmod 0755 "$work_dir/unpacked/XrayR"
-    "$work_dir/unpacked/XrayR" version || fail '新程序无法运行，未修改现有安装'
+    if [[ -f "$work_dir/unpacked/XrayR.sh" && ! -L "$work_dir/unpacked/XrayR.sh" ]]; then
+        cp "$work_dir/unpacked/XrayR.sh" "$work_dir/manager.sh"
+        bash -n "$work_dir/manager.sh" || fail '包内管理脚本语法检查失败'
+    else
+        download_manager
+    fi
     case "$template" in
         default) candidate="config_sspanel_metron_default.yml.example" ;;
         ws-tls) candidate="config_sspanel_metron_ws_tls.yml.example" ;;
@@ -158,17 +195,26 @@ install_release() {
         curl -fsSL --retry 3 "https://raw.githubusercontent.com/$repo/master/release/config/$candidate" -o "$work_dir/unpacked/$candidate"
     fi
     [[ -e "$config_dir/config.yml" || -f "$work_dir/unpacked/$candidate" ]] || fail '发行包缺少所选配置模板'
-    if [[ -e "$install_dir/XrayR" || -e "$unit_dir/XrayR.service" ]]; then first_install=0; fi
+    if [[ -e "$install_dir/XrayR" || -e "$unit" ]]; then first_install=0; fi
+    [[ ! -L "$config_dir/config.yml" || -f "$config_dir/config.yml" ]] || fail '现有配置链接不可用，请先检查链接目标'
+    [[ ! -L "$install_dir/XrayR" ]] || fail '主程序为自定义符号链接，请按原部署方式升级'
+    [[ ! -L "$unit" || -f "$unit" ]] || fail '服务已屏蔽或链接不可用，未替换程序'
     if systemctl is-active --quiet XrayR.service; then was_running=1; fi
-    install -d -m 0755 "$install_dir" "$unit_dir" "$(dirname "$bin_link")"
-    install -d -m 0700 "$config_dir"
-    install -m 0755 "$work_dir/unpacked/XrayR" "$install_dir/XrayR.new"
-    mv -f "$install_dir/XrayR.new" "$install_dir/XrayR"
-    if [[ ! -e "$config_dir/config.yml" ]]; then
+    if [[ "$was_running" == 1 && ! -f "$install_dir/XrayR" ]]; then
+        fail '服务正在其他路径运行，请按原部署方式升级'
+    fi
+    ensure_dir 0755 "$install_dir"
+    stage_dir=$(mktemp -d "$install_dir/.upgrade.XXXXXXXX")
+    install -m 0755 "$work_dir/unpacked/XrayR" "$stage_dir/XrayR"
+    reported=$("$stage_dir/XrayR" version) || fail '新程序无法运行，未替换现有程序'
+    [[ "$reported " == "XrayR ${version#v} "* ]] || fail '包内程序版本与指定版本不符，未替换现有程序'
+    ensure_dir 0755 "$unit_dir"
+    ensure_dir 0700 "$config_dir"
+    if [[ ! -e "$config_dir/config.yml" && ! -f "$unit" ]]; then
         install -m 0600 "$work_dir/unpacked/$candidate" "$config_dir/config.yml"
     fi
     for file in dns.json route.json custom_inbound.json custom_outbound.json rulelist geoip.dat geosite.dat; do
-        if [[ ! -e "$config_dir/$file" && -f "$work_dir/unpacked/$file" ]]; then
+        if [[ ! -e "$config_dir/$file" && ! -L "$config_dir/$file" && -f "$work_dir/unpacked/$file" ]]; then
             install -m 0600 "$work_dir/unpacked/$file" "$config_dir/$file"
         fi
     done
@@ -194,11 +240,19 @@ LimitNOFILE=1048576
 WantedBy=multi-user.target
 UNIT
     fi
-    # Legacy fwcloud units use -config; Cobra expects --config in 1.0.0.
-    if [[ -f "$unit_dir/XrayR.service" ]] && sed -n '/^ExecStart=.* -config[ =]/p' "$unit_dir/XrayR.service" | read -r _; then
-        sed '/^ExecStart=/s/ -config\([ =]\)/ --config\1/g' "$unit_dir/XrayR.service" > "$work_dir/XrayR.service"
-        cat "$work_dir/XrayR.service" > "$unit_dir/XrayR.service"
-        info '已兼容旧服务启动参数：-config → --config。'
+    # Preserve paths, user, restart policy and all arguments except legacy -config.
+    if grep -q '^[[:space:]]*ExecStart[[:space:]]*=.*[[:space:]]-config[[:space:]=]' "$unit"; then
+        cp "$unit" "$stage_dir/old-unit"
+        sed '/^[[:space:]]*ExecStart[[:space:]]*=/s/\([[:space:]]\)-config\([[:space:]=]\)/\1--config\2/g' "$unit" > "$stage_dir/new-unit"
+    fi
+    if [[ -f "$install_dir/XrayR" ]]; then
+        ln "$install_dir/XrayR" "$stage_dir/previous"
+    fi
+    mv -f "$stage_dir/XrayR" "$install_dir/XrayR"
+    if [[ -f "$stage_dir/previous" ]]; then rollback_pending=1; fi
+    if [[ -f "$stage_dir/new-unit" ]]; then
+        cat "$stage_dir/new-unit" > "$unit"
+        info '已兼容旧服务启动参数 -config → --config。'
     fi
     systemctl daemon-reload
     if [[ "$first_install" == 1 ]]; then
@@ -206,23 +260,36 @@ UNIT
         info '已设置 XrayR 开机自启；填写配置后再手动启动。'
     fi
     if [[ "$was_running" == 1 && "$restart_running" == 1 ]]; then
+        restart_attempted=1
         if ! systemctl restart XrayR.service || ! wait_service; then
-            fail '新版本启动检查失败；未备份或自动回退，请检查 journalctl -u XrayR'
+            fail '新版本启动检查失败，正在尝试回退。'
         fi
+        info '已重启 XrayR，服务通过 10 秒启动检查。'
+    elif [[ "$was_running" == 1 ]]; then
+        info '已暂缓重启。当前进程仍在运行旧版，请择时执行 systemctl restart XrayR.service。'
+    elif [[ "$first_install" == 0 ]]; then
+        info '服务保持停止状态。'
     fi
+    rollback_pending=0
     install_manager
-    info "XrayR $version 安装完成；现有配置和证书保持不变。"
-    info "首次安装请编辑 $config_dir/config.yml，填写面板信息和证书，再运行："
-    info 'systemctl start XrayR.service'
-    info '查看日志：journalctl -u XrayR.service -f'
+    info "XrayR $version 安装完成。现有配置和证书保持不变。"
+    if [[ "$first_install" == 1 ]]; then
+        info "填写 $config_dir/config.yml 后执行 systemctl start XrayR.service"
+    fi
+    info '使用 journalctl -u XrayR.service -f 查看日志。'
 }
 
 wait_service() {
     # systemctl restart can succeed before a Type=simple process exits.
-    local check
+    local check current pid=""
     for check in 1 2 3 4 5; do
         sleep 2
         systemctl is-active --quiet XrayR.service || return 1
+        current=$(systemctl show -p MainPID --value XrayR.service 2>/dev/null || true)
+        if [[ "$current" =~ ^[0-9]+$ ]]; then
+            [[ "$current" != 0 && ( -z "$pid" || "$pid" == "$current" ) ]] || return 1
+            pid=$current
+        fi
     done
 }
 
@@ -231,17 +298,18 @@ download_manager() {
     bash -n "$work_dir/manager.sh" || fail '管理脚本语法检查失败'
 }
 install_manager() {
-    install -d -m 0755 "$install_dir" "$(dirname "$bin_link")"
+    ensure_dir 0755 "$install_dir"
+    ensure_dir 0755 "$(dirname "$bin_link")"
     install -m 0755 "$work_dir/manager.sh" "$install_dir/manager.sh.new"
     mv -f "$install_dir/manager.sh.new" "$install_dir/manager.sh"
     ln -sfn "$install_dir/manager.sh" "$bin_link"
     ln -sfn "$install_dir/manager.sh" "$(dirname "$bin_link")/xrayr"
-    # Replace the fwcloud manager too, including shells caching /usr/bin/xrayr.
+    # Only replace known legacy menu links or scripts, never a standalone binary.
     local name path
     for name in XrayR xrayr; do
         path="$legacy_bin_dir/$name"
         if [[ -L "$path" && ( "$(readlink "$path")" == "$legacy_bin_dir/XrayR" || "$(readlink "$path")" == "$install_dir/manager.sh" ) ]] ||
-           { [[ -f "$path" ]] && grep -q 'XrayR' "$path"; }; then
+           { [[ -f "$path" && ! -L "$path" ]] && [[ "$(head -c 2 "$path")" == '#!' ]] && grep -q 'XrayR' "$path"; }; then
             ln -sfn "$install_dir/manager.sh" "$path"
         fi
     done

@@ -10,7 +10,10 @@ with tempfile.TemporaryDirectory(prefix='xrayr-install-test-') as temp:
     root = pathlib.Path(temp)
     archive = root / 'XrayR-linux-amd64.zip'
     with zipfile.ZipFile(archive, 'w') as z:
-        z.writestr('XrayR', '#!/bin/sh\necho "XrayR 1.0.0"\n')
+        z.writestr('XrayR', '#!/bin/sh\necho "XrayR 1.0.2 (offline fixture)"\n')
+        z.writestr('XrayR.sh', (script.parent / 'XrayR.sh').read_bytes())
+        z.writestr('route.json', 'new default')
+        z.writestr('dns.json', 'new default')
         z.writestr('config_sspanel_metron_ws_tls.yml.example', 'template: ws-tls\n')
         z.writestr('config_sspanel_metron_protocols.yml.example', 'template: protocols\n')
     (root / 'XrayR.sh').write_text((script.parent / 'XrayR.sh').read_text())
@@ -26,7 +29,7 @@ bin_link="$fixture/links/XrayR"
 legacy_bin_dir="$fixture/legacy-bin"
 sleep() { :; }
 check_install_space() { :; }
-version=1.0.0
+version=1.0.2
 asset=XrayR-linux-amd64.zip
 template=protocols
 curl() { local url="$4"; cp "$fixture/${url##*/}" "$6"; }
@@ -45,11 +48,17 @@ install_release
     assert (root / 'service-calls').read_text().count('enable XrayR.service') == 1
     assert 'start XrayR.service' not in (root / 'service-calls').read_text()
     config.write_text('existing: keep\n')
+    config.parent.chmod(0o750)
+    config.chmod(0o640)
+    config_stat = config.stat()
     unit = root / 'units/XrayR.service'
     unit.write_text('existing unit\n')
     second = run()
     assert second.returncode == 0, second.stderr
     assert config.read_text() == 'existing: keep\n'
+    assert config.parent.stat().st_mode & 0o777 == 0o750
+    assert config.stat().st_mode & 0o777 == 0o640
+    assert config.stat().st_ino == config_stat.st_ino
     assert unit.read_text() == 'existing unit\n'
     assert 'restart' not in (root / 'service-calls').read_text()
     assert (root / 'service-calls').read_text().count('enable XrayR.service') == 1
@@ -77,26 +86,65 @@ install_release
     assert (legacy / 'xrayr').resolve() == (root / 'bin/manager.sh').resolve()
     assert not list((root / 'bin').glob('upgrade-backup.*'))
     assert not (root / 'bin/XrayR.previous').exists()
-    # A delayed exit after systemctl restart succeeds must fail without creating a backup or rolling back.
+    (legacy / 'XrayR').unlink()
+    standalone = b'\x7fELF\x00XrayR'
+    (legacy / 'XrayR').write_bytes(standalone)
+    assert run().returncode == 0
+    assert not (legacy / 'XrayR').is_symlink() and (legacy / 'XrayR').read_bytes() == standalone
+    # Explicit delay, an inactive service and two previous versions must retain all local settings.
+    (root / 'config/dns.json').unlink()
+    (root / 'config/dns.json').symlink_to('custom-dns.json')
+    (root / 'config/custom-dns.json').write_text('custom DNS')
+    for old in ('1.0.0', '1.0.1'):
+        (root / 'bin/XrayR').write_text('previous '+old)
+        (root / 'service-calls').write_text('')
+        defer = active_harness.replace('version=1.0.2', 'version=1.0.2\nrestart_running=0')
+        ready = subprocess.run(['bash','-c',defer,'test',str(script),temp], capture_output=True,text=True)
+        assert ready.returncode == 0 and '暂缓重启' in ready.stdout, ready.stderr
+        assert 'restart' not in (root / 'service-calls').read_text()
+        assert '1.0.2' in (root / 'bin/XrayR').read_text()
+        assert (root / 'config/dns.json').is_symlink() and (root / 'config/dns.json').read_text() == 'custom DNS'
+        assert config.stat().st_ino == config_stat.st_ino and config.read_text() == 'existing: keep\n'
+        assert (root / 'config/cert/example.key').read_text() == 'fictional-test-key\n'
+        assert (root / 'config/route.json').read_text() == '{"rules": []}\n'
+    # A delayed exit restores the previous executable and original startup flag.
+    (root / 'bin/XrayR').write_text('original executable')
     unit.write_text(old_unit)
-    (root / 'bin/XrayR').write_text('previous program\n')
     delayed = harness.replace('if [[ "$1" == is-active ]]; then return 1; fi;', 'if [[ "$1" == is-active ]]; then [[ ! -e "$fixture/started" ]]; return; fi; if [[ "$1" == restart ]]; then touch "$fixture/started"; fi;')
     failed = subprocess.run(['bash', '-c', delayed, 'test', str(script), str(root)], capture_output=True, text=True)
     assert failed.returncode != 0
-    assert 'XrayR 1.0.0' in (root / 'bin/XrayR').read_text()
-    assert unit.read_text() == old_unit.replace(' -config ', ' --config ')
+    assert (root / 'bin/XrayR').read_text() == 'original executable'
+    assert unit.read_text() == old_unit
+    assert '旧程序已恢复' in failed.stderr
     rollback_harness = harness.replace('if [[ "$1" == is-active ]]; then return 1; fi;', 'if [[ "$1" == is-active ]]; then return 0; fi; if [[ "$1" == restart && ! -e "$fixture/restart-failed" ]]; then touch "$fixture/restart-failed"; return 1; fi;')
     rollback = subprocess.run(['bash', '-c', rollback_harness, 'test', str(script), str(root)], capture_output=True, text=True)
     assert rollback.returncode != 0
-    assert 'XrayR 1.0.0' in (root / 'bin/XrayR').read_text()
+    assert '已回退' in rollback.stderr
+    assert (root / 'bin/XrayR').read_text() == 'original executable'
+    assert unit.read_text() == old_unit
+    assert not list((root / 'bin').glob('.upgrade.*'))
+    wrong_version = subprocess.run(['bash','-c',harness.replace('version=1.0.2','version=1.0.1'),'test',str(script),temp],capture_output=True,text=True)
+    assert wrong_version.returncode != 0 and '版本不符' in wrong_version.stderr
+    assert (root / 'bin/XrayR').read_text() == 'original executable'
+    assert unit.read_text() == old_unit
+    assert run().returncode == 0
     (root / 'SHA256SUMS').write_text('0' * 64 + '  ' + archive.name + '\n')
     before = (root / 'bin/XrayR').read_bytes()
     rejected = run()
     assert rejected.returncode != 0
     assert (root / 'bin/XrayR').read_bytes() == before
     one_line = subprocess.run(['bash', '-c', 'bash <(cat "$1") --help', 'test', str(script)], capture_output=True, text=True)
-    assert one_line.returncode == 0 and '--version 1.0.1' in one_line.stdout
-print('Installer checks passed: one-line invocation, legacy upgrade, first-install enablement, config/cert preservation, no upgrade backups, failure reporting and checksum rejection.')
+    assert one_line.returncode == 0 and '--version 1.0.2' in one_line.stdout
+print('Installer checks passed: legacy units, 1.0.0/1.0.1 upgrades, config/cert preservation, deferred restarts, rollback and version/checksum rejection.')
+
+menu = (script.parent / 'XrayR.sh').read_text()
+update = menu[menu.index('\nupdate() {'):menu.index('\nconfig() {')]
+for args,expected,code in [('0','',0), ('0 1.0.2 --no-restart','--version 1.0.2 --no-restart',0),
+                           ('0 --no-restart','--no-restart',0),('0 1.0.2','--version 1.0.2',13)]:
+    mock = 'run_installer() { echo "$*"; return %s; }\n' % code
+    result = subprocess.run(['bash','-c',mock+update+'\nupdate '+args],capture_output=True,text=True)
+    assert result.returncode == code and result.stdout.strip() == expected, result
+print('Menu checks passed: version selection, deferred restart, installer error status.')
 
 # Dependency setup is fully mocked: no package manager is actually executed.
 with tempfile.TemporaryDirectory(prefix='xrayr-preflight-test-') as temp:

@@ -16,6 +16,7 @@ import (
 	"github.com/xtls/xray-core/infra/conf"
 
 	"github.com/XrayR-project/XrayR/api"
+	"github.com/XrayR-project/XrayR/common/cfws"
 	"github.com/XrayR-project/XrayR/common/mylego"
 )
 
@@ -224,6 +225,18 @@ func InboundBuilder(config *Config, nodeInfo *api.NodeInfo, tag string) (*core.I
 		}
 	}
 
+	cf := config.CloudflareOriginTokenSHA256 != ""
+	if cf {
+		if networkType != "websocket" || isREALITY || config.EnableProxyProtocol ||
+			config.CertConfig == nil || config.CertConfig.CertMode == "none" ||
+			(!nodeInfo.EnableTLS && config.WSAdditionalTLSPort == 0) {
+			return nil, fmt.Errorf("CloudflareOriginTokenSHA256 requires WebSocket with a TLS listener and no PROXY protocol")
+		}
+		if err := cfws.ValidateDigest(config.CloudflareOriginTokenSHA256); err != nil {
+			return nil, err
+		}
+	}
+
 	if !isREALITY && nodeInfo.EnableTLS && config.CertConfig.CertMode != "none" {
 		streamSetting.Security = "tls"
 		certFile, keyFile, err := getCertFile(config.CertConfig)
@@ -246,7 +259,12 @@ func InboundBuilder(config *Config, nodeInfo *api.NodeInfo, tag string) (*core.I
 	}
 	inboundDetourConfig.StreamSetting = streamSetting
 
-	return inboundDetourConfig.Build()
+	inbound, err := inboundDetourConfig.Build()
+	// In dual-entry mode the cleartext listener stays on the stock WS transport.
+	if err == nil && cf && nodeInfo.EnableTLS {
+		err = cfws.Configure(inbound, config.CloudflareOriginTokenSHA256)
+	}
+	return inbound, err
 }
 
 func getCertFile(certConfig *mylego.CertConfig) (certFile string, keyFile string, err error) {

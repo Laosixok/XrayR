@@ -89,6 +89,7 @@ Nodes:
       DNSType: AsIs # AsIs, UseIP, UseIPv4, UseIPv6, DNS strategy
       EnableProxyProtocol: false # Only works for WebSocket and TCP
       WSAdditionalTLSPort: 8443
+      # CloudflareOriginTokenSHA256: "" # Optional, WSS only. See docs/Cloudflare.md.
       EnableREALITY: false
       EnableFallback: false
       AutoSpeedLimitConfig:

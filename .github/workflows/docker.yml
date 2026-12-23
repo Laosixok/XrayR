@@ -9,6 +9,8 @@ env:
 
 jobs:
   build:
+    # The image above belongs to upstream. Fork releases must not publish to it.
+    if: github.repository == 'XrayR-project/XrayR'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

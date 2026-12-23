@@ -1,4 +1,9 @@
-# XrayR 1.0.1 protocol runtime sources
+# XrayR 1.0.2 protocol runtime sources
+
+The optional WSS listener in common/cfws/listener.go adapts the handshake
+from [Xray-core's WebSocket listener](https://github.com/XTLS/Xray-core/blob/a4a3dff5b20c/transport/internet/websocket/hub.go)
+under the Mozilla Public License 2.0. It uses the existing Xray-core WebSocket
+connection implementation for frame handling. No dependency fork is required.
 
 The SSPanel-Metron adapter uses the AnyTLS and Hysteria2 services from
 [Mtoly/XrayRP](https://github.com/Mtoly/XrayRP/tree/4a54ac6e91242952dbc7156c0f6e748301952c42),

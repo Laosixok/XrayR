@@ -67,7 +67,7 @@ confirm() {
 run_installer() {
     local temporary result
     temporary=$(mktemp) || return 1
-    if curl -fsSL --retry 3 https://raw.githubusercontent.com/Laosixok/XrayR/master/install.sh -o "$temporary" && bash -n "$temporary"; then
+    if curl -fsSL --retry 3 https://raw.githubusercontent.com/Laosixok/XrayR/master/install.sh -o "$temporary" && [[ -s "$temporary" ]] && bash -n "$temporary"; then
         bash "$temporary" "$@"
         result=$?
     else
@@ -104,23 +104,24 @@ install() {
 }
 
 update() {
+    local version="" restart="" result
     if [[ $# == 0 ]]; then
-        echo && echo -n -e "输入指定版本(默认最新版): " && read version
+        read -rp "输入指定版本（默认最新版） " version || return 1
     else
-        version=$2
+        shift
+        if [[ $# -gt 0 && "$1" != --no-restart ]]; then version=$1; shift; fi
+        if [[ $# -gt 0 && "$1" == --no-restart ]]; then restart=$1; shift; fi
+        if [[ $# -gt 0 ]]; then echo '用法：xrayr update [版本] [--no-restart]' >&2; return 2; fi
     fi
-    if [[ -n "$version" ]]; then
-        run_installer --version "$version"
+    set --
+    if [[ -n "$version" ]]; then set -- --version "$version"; fi
+    if [[ -n "$restart" ]]; then set -- "$@" "$restart"; fi
+    if run_installer "$@"; then
+        return 0
     else
-        run_installer
-    fi
-    if [[ $? == 0 ]]; then
-        echo -e "${green}更新完成，已自动重启 XrayR，请使用 XrayR log 查看运行日志${plain}"
-        exit
-    fi
-
-    if [[ $# == 0 ]]; then
-        before_show_menu
+        result=$?
+        echo '更新失败，请根据上方提示检查服务。' >&2
+        return "$result"
     fi
 }
 
@@ -497,7 +498,7 @@ show_usage() {
     echo "XrayR log          - 查看 XrayR 日志"
     echo "XrayR generate     - 生成 XrayR 配置文件"
     echo "XrayR update       - 更新 XrayR"
-    echo "XrayR update x.x.x - 安装 XrayR 指定版本"
+    echo "XrayR update x.x.x [--no-restart] - 安装指定版本，可暂缓重启"
     echo "XrayR install      - 安装 XrayR"
     echo "XrayR uninstall    - 卸载 XrayR"
     echo "XrayR version      - 查看 XrayR 版本"
@@ -565,7 +566,7 @@ if [[ $# > 0 ]]; then
         "enable") check_install 0 && enable 0 ;;
         "disable") check_install 0 && disable 0 ;;
         "log") check_install 0 && show_log 0 ;;
-        "update") check_install 0 && update 0 "${2:-}" ;;
+        "update") shift; check_install 0 && update 0 "$@" ;;
         "config") config "$@" ;;
         "generate") generate_config_file ;;
         "install") check_uninstall 0 && install 0 ;;

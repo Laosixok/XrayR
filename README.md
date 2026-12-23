@@ -1,8 +1,8 @@
 # XrayR
 
-当前维护版本：**1.0.1**。支持 SSPanel-Metron 对接、VLESS WS/WSS 双入口、AnyTLS 和 Hysteria2。
+当前源码版本为 **1.0.2**。支持 SSPanel-Metron 对接、VLESS WS/WSS 双入口、AnyTLS 和 Hysteria2。
 
-[下载程序](https://github.com/Laosixok/XrayR/releases/tag/1.0.1) · [SSPanel-Metron 配置说明](docs/SSPanel-Metron.md) · [维护与来源声明](NOTICE.md)
+[下载 1.0.2](https://github.com/Laosixok/XrayR/releases/tag/1.0.2) · [历史版本](https://github.com/Laosixok/XrayR/releases) · [SSPanel-Metron 配置说明](docs/SSPanel-Metron.md) · [维护与来源声明](NOTICE.md)
 
 [![](https://img.shields.io/badge/TgChat-@XrayR讨论-blue.svg)](https://t.me/XrayR_project)
 [![](https://img.shields.io/badge/Channel-@XrayR通知-blue.svg)](https://t.me/XrayR_channel)
@@ -26,7 +26,7 @@ A Xray backend framework that can easily support many panels.
 
 ## 免责声明
 
-本仓库是个人维护的 XrayR 分支，当前版本为 1.0.1，用于学习与自用。项目继承原 XrayR，并固定复用 XrayRP 的 AnyTLS、Hysteria2 运行时；不代表原项目或相关依赖的官方发行。软件按原有许可证及依赖许可证提供，不承诺可用性或适用性。来源及许可证说明见 [NOTICE.md](NOTICE.md) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+本仓库是个人维护的 XrayR 分支，源码版本为 1.0.2，用于学习与自用。项目继承原 XrayR，并固定复用 XrayRP 的 AnyTLS、Hysteria2 运行时。本分支不代表原项目或相关依赖的官方发行。软件按原有许可证及依赖许可证提供，不承诺可用性或适用性。来源及许可证说明见 [NOTICE.md](NOTICE.md) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ## 功能与协议
 
@@ -42,6 +42,7 @@ A Xray backend framework that can easily support many panels.
 同一 VLESS 节点的 WS/WSS 双入口共用用户及流量统计。
 WS/WSS 源站入站不强制校验 HTTP Host，以兼容旧版节点；仍校验 WS 路径和用户 UUID。
 Cloudflare 等 CDN 的域名路由与客户端 TLS SNI、证书要求仍需正确配置。
+从 1.0.2 起，使用 Cloudflare 回源的 WSS 入口可按需启用[真实客户端 IP 识别](docs/Cloudflare.md)，用于在线 IP 统计和限制。默认关闭。
 面板接口保持兼容，原 XrayR 0.9.0 后端无需一起升级。
 其他面板保留原有适配能力；新协议目前以 SSPanel-Metron 对接为准。
 
@@ -49,37 +50,33 @@ Cloudflare 等 CDN 的域名路由与客户端 TLS SNI、证书要求仍需正�
 
 ### 一键安装或升级（Linux amd64 / systemd）
 
-使用 root 执行（脚本自动通过 apt-get/dnf/yum 补齐缺失的基础依赖）：
+适用于 Linux x86_64、systemd 和标准安装路径 `/usr/local/XrayR/XrayR`。从 0.9.0 或 1.0.x 升级无需卸载。先备份程序、配置、证书和服务文件，低峰期选一台验证，通过后再逐台升级。**运行中的节点默认会重启，连接会短暂中断。**
+
+使用 root 在可信目录执行。以下命令将安装脚本和程序都固定为 1.0.2，下载失败或文件为空时不会执行。
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/Laosixok/XrayR/master/install.sh) --version 1.0.1
+curl -fsSL https://raw.githubusercontent.com/Laosixok/XrayR/1.0.2/install.sh -o install-1.0.2.sh && test -s install-1.0.2.sh && bash install-1.0.2.sh --version 1.0.2
 ```
 
-命令中的 `curl` 需要预先可用；其余基础依赖由脚本检查并补齐，不升级系统内核或替换 systemd。下载前会估算解压与安装所需空间，空间不足会停止，不自动删除日志或备份。
+`curl` 需预先可用。脚本会通过 apt-get、dnf 或 yum 补齐缺少的依赖，检查剩余空间、程序包 SHA-256 和程序版本。离线节点可按[本地升级包说明](docs/Cloudflare.md#使用本地升级包)操作。容器及自定义程序路径请沿用原部署方式。
 
-省略 `--version` 时安装本仓库最新 Release。首次安装默认使用 Shadowsocks + VLESS WS/WSS 双节点模板（TLS 第二入口为 8443）；
-只安装 VLESS 可添加 `--template ws-tls`；AnyTLS / Hysteria2 可添加 `--template protocols`。旧发行包缺少新版默认模板时，脚本会从本仓库下载公共默认模板。脚本校验程序包 SHA256，不覆盖现有配置、
-证书；旧版服务仅兼容启动参数，其他服务设置保留。首次安装自动设置开机自启，但不会立即启动。编辑 `/etc/XrayR/config.yml`，
-填写面板信息并放置证书后执行：
+### 升级时的配置与回退
+
+- 已有目录权限、`/etc/XrayR/config.yml`、证书、路由、已有数据文件和开机自启状态保持不变。脚本补齐缺失的辅助文件，兼容旧服务的 `-config` 启动参数，并更新管理菜单。**不要用压缩包中的模板覆盖现有配置。**
+- 运行中的服务重启后，脚本每 2 秒检查一次服务状态，共检查 10 秒。能读取主进程 PID 时还会检查其是否稳定。重启或检查失败时，脚本尝试恢复旧程序及原有启动参数，并重新启动旧版。请核对退出信息和服务日志。成功后清理临时副本，不保留长期备份。
+- 在命令末尾加 `--no-restart` 可延后重启，当前进程继续运行旧版。原先停止的服务保持停止。后续手动启动或重启不受上述启动检查和自动回退保护。
+- 升级不会新增 WSS 入口，也不会自动开启 [Cloudflare 真实 IP 识别](docs/Cloudflare.md)。启动检查无法验证实际连接和面板上报。请用测试账号连接节点，核对流量与在线 IP 后再升级下一台。
+
+### 首次安装
+
+脚本设置开机自启，首次安装后需手动启动。默认模板包含 Shadowsocks 和 VLESS 双节点，沿用历史 WSS 第二端口 **8443**。仅需 VLESS 时可加 `--template ws-tls`，其示例使用 WS 80 和 WSS 443。AnyTLS / Hysteria2 可加 `--template protocols`。这些选项只影响首次生成的配置。
+
+编辑 `/etc/XrayR/config.yml`，填写面板信息并放置证书，然后运行以下命令。
 
 ```bash
 sudo systemctl start XrayR.service
 sudo journalctl -u XrayR.service -f
 ```
-
-重复运行安装命令即可升级，原来运行的服务会重启；可用 `--no-restart` 暂缓重启。
-脚本只安装 Release 中实际提供的架构，不会给其他架构错误下载 amd64 程序。
-
-### 从 xrayr 脚本安装的 0.9.0 升级
-
-直接执行上面的一行命令即可原地升级，无需卸载。程序继续使用
-`/usr/local/XrayR/XrayR` 和 `/etc/XrayR/config.yml`，保留配置、证书、路由和开机自启状态。
-脚本不再创建升级备份或旧程序副本；已有历史备份不会自动删除。
-兼容旧服务的 `-config` 参数，并更新旧 `/usr/bin/XrayR`、`/usr/bin/xrayr` 管理入口。
-运行中的服务会重启并检查 10 秒；重启失败或检查期间退出时会报错退出，不自动回退。
-检查通过代表进程持续运行，仍需测试节点连接和面板上报。
-原先停止的服务保持停止；`--no-restart` 可只替换程序、稍后手动重启。
-升级存在短暂重连，不是无中断热更新。已有配置不会自动加入新协议或 WSS 第二入口。
 
 ### 管理菜单
 
@@ -87,15 +84,14 @@ sudo journalctl -u XrayR.service -f
 编辑配置、启动/停止/重启、状态、日志、开机自启、版本查询和更新管理脚本。
 主程序独立保存在 `/usr/local/XrayR/XrayR`，systemd 直接调用它。
 
-已安装 1.0.0 但没有菜单的主机，只修复菜单即可：
+已装主程序但缺少菜单时，可单独下载当前管理脚本，保留现有主程序。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Laosixok/XrayR/master/install.sh -o install.sh
-sudo bash install.sh --menu-only
+curl -fsSL https://raw.githubusercontent.com/Laosixok/XrayR/1.0.2/install.sh -o install-1.0.2.sh && test -s install-1.0.2.sh && sudo bash install-1.0.2.sh --menu-only
 sudo xrayr
 ```
 
-常用命令：`xrayr restart`、`xrayr log`、`xrayr update 1.0.1`、`xrayr update-shell`。
+常用命令包括 `xrayr restart`、`xrayr log`、`xrayr update` 和 `xrayr update-shell`。新版菜单支持 `xrayr update 1.0.2` 和 `xrayr update 1.0.2 --no-restart`。菜单升级从 master 获取安装脚本，需同时固定脚本和程序版本时请用上方一键命令。
 管理菜单沿用原版 0–15 项编号和流程，包括 BBR 工具、配置生成及放行端口。
 确认操作支持 `yes/no`、`y/n`（大小写均可）；卸载会同时删除配置和证书，生成配置前会备份。
 BBR 与放行所有端口仅在选择对应菜单并确认后执行。
@@ -107,19 +103,16 @@ BBR 与放行所有端口仅在选择对应菜单并确认后执行。
 
 ### 手动安装或编译
 
-从 [Release](https://github.com/Laosixok/XrayR/releases) 下载程序与 SHA256SUMS，
-校验后解压并编辑配置文件：
+首次手动安装时，从 [1.0.2 发布页](https://github.com/Laosixok/XrayR/releases/tag/1.0.2) 下载 `XrayR-linux-amd64.zip` 与 `SHA256SUMS`，在空目录校验后解压。
 
 ```bash
-sha256sum -c SHA256SUMS
-unzip XrayR-linux-amd64.zip
-./XrayR --config config.yml
+sha256sum -c SHA256SUMS && unzip XrayR-linux-amd64.zip
 ```
 
-源码编译需要 Go 1.27.4 或更新版本：
+编辑 `config.yml` 并配置证书后执行 `./XrayR --config config.yml`。从源码编译需要 Go 1.27.4 或更新版本。
 
 ```bash
-git clone https://github.com/Laosixok/XrayR.git
+git clone --branch 1.0.2 https://github.com/Laosixok/XrayR.git
 cd XrayR
 go build -trimpath -ldflags "-s -w" -o XrayR .
 ./XrayR --config /etc/XrayR/config.yml

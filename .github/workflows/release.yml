@@ -23,6 +23,9 @@ on:
 jobs:
 
   build:
+    # This fork publishes the tested amd64 archive and SHA256SUMS together.
+    # Keep CI builds, but do not append incompatible legacy archives on release.
+    if: github.event_name != 'release' || github.repository != 'Laosixok/XrayR'
     strategy:
       matrix:
         # Include amd64 on all platforms.

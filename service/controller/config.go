@@ -7,7 +7,9 @@ import (
 )
 
 type Config struct {
-	OutboundFinalRules []*conf.FreedomFinalRuleConfig `mapstructure:"OutboundFinalRules"`
+	// Only the authenticated Cloudflare WSS entry uses this optional digest.
+	CloudflareOriginTokenSHA256 string                         `mapstructure:"CloudflareOriginTokenSHA256"`
+	OutboundFinalRules          []*conf.FreedomFinalRuleConfig `mapstructure:"OutboundFinalRules"`
 	// Optional second VLESS WebSocket listener, with TLS and shared users/accounting.
 	WSAdditionalTLSPort       uint16                           `mapstructure:"WSAdditionalTLSPort"`
 	ListenIP                  string                           `mapstructure:"ListenIP"`
